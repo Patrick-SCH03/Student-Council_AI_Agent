@@ -31,6 +31,7 @@ from app.agents.schemas import (
 )
 from app.config import MOCK_MODE
 from app.privacy import brief, find_private_name, mask_text
+from app.prompt_text import plain as _plain
 from app.rag import citation_graph, store
 
 # 코퍼스가 커지면서 상위 5개로는 규정 조항이 감사보고서에 밀려나므로,
@@ -71,20 +72,6 @@ class AgentState(TypedDict, total=False):
 def _report_fallback(stage: str) -> None:
     """요청이 낮춘 경로로 이어졌음을 지표에 남긴다 (로그만 남기면 대시보드엔 정상으로 보인다)."""
     claude_agents._writer()({"fallback": stage})
-
-
-# 프롬프트의 구역을 나누는 태그. 질문·이력·근거에 같은 꼴이 들어오면 구역을 닫고 지시를 끼워 넣을 수 있다
-# (보안 점검 2026-12-02). 우리 태그 이름만 바꿔서 '<표 1>' 같은 보통 글은 그대로 둔다.
-_PROMPT_TAG = re.compile(
-    r"<(?=[\s\u00ad\u200b-\u200f\u2060\ufeff]{0,32}/?[\s\u00ad\u200b-\u200f\u2060\ufeff]{0,32}(?:documents?|source|content|question|question_type|history|original_question|"
-    r"regulations|audit_records|reviewer_analysis|auditor_analysis|followups)\b)",
-    re.IGNORECASE,
-)
-
-
-def _plain(text: str) -> str:
-    """프롬프트에 넣을 바깥 글: 우리 구역 태그의 '<'를 '〈'로 바꿔 글자로만 읽히게 한다."""
-    return _PROMPT_TAG.sub("〈", text)
 
 
 def _name_key(name: str) -> str:

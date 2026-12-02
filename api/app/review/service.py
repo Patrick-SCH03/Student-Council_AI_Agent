@@ -6,6 +6,7 @@ LLM이 막히면 규칙 기반 추출(heuristic)로 이어 간다 — 사용자�
 
 import asyncio
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -14,6 +15,7 @@ from pydantic import BaseModel, Field
 from app import pricing
 from app.config import CLAUDE_MODEL, MOCK_MODE
 from app.privacy import brief, mask_text
+from app.prompt_text import plain
 from app.rag import store
 from app.review import prompts
 from app.review.extract import Extracted
@@ -103,8 +105,9 @@ def drop_unit_price_lines(doc: BudgetDoc) -> BudgetDoc:
 _parse_slots = asyncio.Semaphore(2)  # 파일 읽기(CPU) 동시 실행 — LLM 자리와 따로 세어, 무거운 파일이 다른 도구의 LLM 자리를 잡지 않게
 
 
-async def extract(filename: str, data: bytes, usage: Usage | None = None) -> ExtractResult:
-    async with _parse_slots:
+async def extract(filename: str, data: bytes, usage: Usage | None = None, turn: asyncio.Lock | None = None) -> ExtractResult:
+    """turn을 주면 파일 읽기 동안만 그 잠금을 쥔다 (한 사람이 파서 자리를 모두 차지하지 못하게)."""
+    async with turn or nullcontext(), _parse_slots:
         file = await asyncio.to_thread(extract_file, filename, data)
     usage = usage if usage is not None else Usage()
     masked = mask_text(file.text)
@@ -120,7 +123,7 @@ async def extract(filename: str, data: bytes, usage: Usage | None = None) -> Ext
                 try:
                     return await claude_agents.structured(
                         prompts.EXTRACT_SYSTEM,
-                        prompts.EXTRACT_USER.format(filename=mask_text(filename), text=masked),
+                        prompts.EXTRACT_USER.format(filename=plain(mask_text(filename)), text=plain(masked)),
                         BudgetDoc,
                         on_usage=usage.add,
                         timeout=EXTRACT_TIMEOUT,
@@ -344,7 +347,7 @@ async def notes(doc: BudgetDoc, text: str, already: list[Finding], usage: Usage 
     already_text = "\n".join(f"- {t}" for t in told)[:4000] or "(없음)"  # 화면이 보낸 값이라 길이를 묶는다
     result = await claude_agents.structured(
         prompts.NOTES_SYSTEM,
-        prompts.NOTES_USER.format(regulations=regulations, already=already_text, text=mask_text(text)[:30_000]),
+        prompts.NOTES_USER.format(regulations=plain(regulations), already=plain(already_text), text=plain(mask_text(text)[:30_000])),
         _Notes,
         on_usage=usage.add,
         timeout=NOTES_TIMEOUT,
@@ -361,8 +364,8 @@ async def notes(doc: BudgetDoc, text: str, already: list[Finding], usage: Usage 
         found.append(Finding(
             code=f"note:{i}",
             level=n.level if basis else "확인 필요",
-            title=n.title,
-            detail=n.detail,
+            title=n.title[:80],  # 프롬프트 규칙(40자·1~2문장)을 넘겨 긴 글을 싣지 못하게
+            detail=n.detail[:300],
             basis=basis,
         ))
     return found, usage

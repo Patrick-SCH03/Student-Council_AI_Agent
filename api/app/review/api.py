@@ -9,6 +9,7 @@ POST /api/review/notes               → 규정 메모 (LLM, 수 초)
 """
 
 import asyncio
+from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -31,6 +32,10 @@ DAILY_LIMIT = 30  # 사용자당 하루 추출 횟수 (메모는 추출마다 �
 LIMIT_MESSAGE = "오늘 문서 검토 한도를 다 썼어요. 내일 다시 이용해 주세요."
 
 
+# 한 사람은 한 번에 파일 하나씩 읽는다 — 무거운 파일을 여러 개 보내 파서 자리(2개)를 혼자 차지하지 못하게
+_turns: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
+
+
 class ExtractOut(BaseModel):
     doc: BudgetDoc
     method: str
@@ -50,12 +55,13 @@ async def extract(
 ) -> ExtractOut:
     if int(request.headers.get("content-length") or 0) > MAX_BYTES:
         raise HTTPException(status_code=413, detail=TOO_BIG)
+    turn = _turns.setdefault(user["id"], asyncio.Lock())
     try:
         async with metered(user, "review-extract", DAILY_LIMIT, LIMIT_MESSAGE, free=(UnsupportedFile, ParserCrash, HTTPException)) as usage:
             data = await request.body()
             if len(data) > MAX_BYTES:
                 raise HTTPException(status_code=413, detail=TOO_BIG)
-            result = await service.extract(filename, data, usage)  # LLM 자리는 추출 호출 구간에서만 잡는다
+            result = await service.extract(filename, data, usage, turn)  # LLM 자리는 추출 호출 구간에서만 잡는다
     except (UnsupportedFile, TooHeavy) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except ParserCrash as e:
@@ -63,8 +69,8 @@ async def extract(
     source = await asyncio.to_thread(service.source_findings, result.file)  # 긴 글 검사가 다른 요청을 막지 않게
     cid = None
     if contribute:
-        cid = contrib.save(
-            user["id"], "review", filename, result.file.text,
+        cid = await asyncio.to_thread(
+            contrib.save, user["id"], "review", filename, result.file.text,
             {"kind": result.file.kind, "method": result.method, "doc": result.doc.model_dump(), "source": [f.model_dump() for f in source]},
         )
     return ExtractOut(
@@ -85,12 +91,23 @@ class CheckIn(BaseModel):
 
 
 MAX_DOC_JSON = 300_000  # 확인 표(BudgetDoc)·지적 목록의 JSON 길이 상한 — 화면이 보내는 값은 수 KB다
+MAX_WON = 10**13  # 10조 원. 아주 긴 수는 나눗셈·자릿수 표시에서 오류를 낸다
+
+
+def _huge(value) -> bool:
+    if isinstance(value, dict):
+        return any(map(_huge, value.values()))
+    if isinstance(value, list):
+        return any(map(_huge, value))
+    return isinstance(value, int) and abs(value) > MAX_WON
 
 
 def _bounded(*models) -> None:
     """화면이 다시 보내는 구조(표·지적)에 긴 글을 실어 정규식·프롬프트를 부풀리지 못하게 한다(보안 점검 2026-12-02)."""
     if sum(len(m.model_dump_json()) for m in models) > MAX_DOC_JSON:
         raise HTTPException(status_code=413, detail="표가 너무 커요. 줄 수를 줄여 다시 시도해 주세요.")
+    if any(_huge(m.model_dump()) for m in models):
+        raise HTTPException(status_code=422, detail="금액이 너무 커요. 표의 숫자를 확인해 주세요.")
 
 
 @router.post("/check")

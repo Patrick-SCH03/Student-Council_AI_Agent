@@ -28,7 +28,8 @@ def _sum(lines: list[Line]) -> int | None:
 
 
 def _is_reserve(line: Line) -> bool:
-    return "예비" in line.item and "물품" not in line.item
+    item = "".join(line.item.split())
+    return "예비비" in item or ("예비" in item and "물품" not in item)
 
 
 def _total_mismatch(name: str, lines: list[Line], stated: int | None) -> Finding | None:
@@ -109,7 +110,7 @@ def check_reserve(doc: BudgetDoc) -> list[Finding]:
     """
     total = doc.summary_expense or doc.expense_total or _sum(doc.expense)
     reserve = sum(line.amount or 0 for line in doc.expense if _is_reserve(line))
-    if not total or not reserve:
+    if not total or total <= 0 or reserve <= 0:
         return []
     project = total - reserve
     lines = _sum(doc.expense)

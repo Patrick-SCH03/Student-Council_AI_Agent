@@ -5,9 +5,11 @@
 """
 
 import re
+from collections import Counter
 from datetime import date
+from itertools import islice
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
 from app import db
@@ -31,11 +33,11 @@ def problems(entries: list[dict]) -> list[str]:
     for e in entries:
         groups.setdefault((e["prefix"], e["year"]), []).append(e)
     for (prefix, year), rows in groups.items():
-        seqs = [r["seq"] for r in rows]
-        dup = sorted({s for s in seqs if seqs.count(s) > 1})
+        seqs = Counter(r["seq"] for r in rows)
+        dup = sorted(s for s, n in seqs.items() if n > 1)
         if dup:
             out.append(f"{prefix}-{year}: 겹치는 번호 {', '.join(f'{s:04d}' for s in dup)}")
-        missing = sorted(set(range(1, max(seqs) + 1)) - set(seqs))
+        missing = list(islice((s for s in range(1, max(seqs) + 1) if s not in seqs), 11))
         if missing:
             shown = ", ".join(f"{s:04d}" for s in missing[:10]) + (" …" if len(missing) > 10 else "")
             out.append(f"{prefix}-{year}: 빠진 번호 {shown}")
@@ -73,9 +75,14 @@ def list_entries(user: dict = Depends(current_user)) -> dict:
 
 
 @router.get("/next")
-def next_number(prefix: str, year: int, user: dict = Depends(current_user)) -> dict:
-    seq = db.next_ledger_seq(user["id"], prefix.strip(), year)
-    return {"seq": seq, "number": number_for(prefix.strip(), year, seq)}
+def next_number(
+    prefix: str = Query(max_length=40), year: int = Query(ge=2000, le=2100), user: dict = Depends(current_user)
+) -> dict:
+    prefix = prefix.strip()
+    if not _PREFIX.match(prefix):
+        raise HTTPException(status_code=422, detail="기구 약칭은 한글·영문·숫자로 30자 이내여야 해요")
+    seq = db.next_ledger_seq(user["id"], prefix, year)
+    return {"seq": seq, "number": number_for(prefix, year, seq)}
 
 
 @router.post("")

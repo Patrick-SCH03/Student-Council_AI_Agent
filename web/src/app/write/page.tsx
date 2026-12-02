@@ -458,35 +458,23 @@ const KINDS: { id: string; label: string; Form: (props: OrgProps) => React.React
   { id: "minutes", label: "회의록 정리", Form: MinutesForm },
 ];
 
-const ORG_KEY = "write-org";
-
 export default function WritePage() {
   const [kind, setKind] = useState(KINDS[0].id);
   const [org, setOrg] = useState("");
   const Active = (KINDS.find((k) => k.id === kind) ?? KINDS[0]).Form;
   const { user } = useAuth();
   const owner = user ? user.email : null;
-  // 기구 이름은 이 브라우저에만 기억한다 (Word 문서 머리·파일 이름에 들어감). 기획 도우미에서 적은 기구도 같이 쓴다.
-  // 하이드레이션이 어긋나지 않게 마운트 후 읽는다
+  // 기구 이름은 계정별로 이 브라우저에만 기억한다 (Word 문서 머리·파일 이름에 들어감). 기획 도우미에서 적은 기구도 같이 쓴다.
+  // 하이드레이션이 어긋나지 않게 마운트 후 읽고, 계정이 바뀌면 그 계정 값으로 바꾼다
   useEffect(() => {
-    let saved = "";
     try {
-      saved = localStorage.getItem(ORG_KEY) ?? "";
+      localStorage.removeItem("write-org"); // 계정을 가리지 않던 옛 값 — 같은 브라우저의 다음 사람에게 보였다
     } catch {
       // 저장소 차단 환경은 무시
     }
-    const fromProfile = owner ? (loadProfile(owner)?.org ?? "") : "";
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 하이드레이션 안전을 위한 마운트 후 복원
-    setOrg((prev) => prev || saved || fromProfile);
+    setOrg(owner ? (loadProfile(owner)?.org ?? "") : "");
   }, [owner]);
-  const saveOrg = (value: string) => {
-    setOrg(value);
-    try {
-      localStorage.setItem(ORG_KEY, value.trim());
-    } catch {
-      // 저장소 차단 환경은 무시
-    }
-  };
   return (
     <div className={PAGE}>
       <div className="print:hidden">
@@ -515,8 +503,8 @@ export default function WritePage() {
           <span className="shrink-0 text-[13px] font-semibold text-slate-500">우리 기구</span>
           <input
             value={org}
-            onChange={(e) => saveOrg(e.target.value)}
-            // 프로필(기획 도우미와 같이 쓰는 값)에는 다 적고 칸을 벗어날 때만 — 치는 도중의 조각이 남지 않게
+            onChange={(e) => setOrg(e.target.value)}
+            // 다 적고 칸을 벗어날 때만 기억한다 — 치는 도중의 조각이 남지 않게
             onBlur={(e) => owner && setProfileOrg(owner, e.target.value)}
             placeholder="가나다학과 학생회"
             maxLength={40}
