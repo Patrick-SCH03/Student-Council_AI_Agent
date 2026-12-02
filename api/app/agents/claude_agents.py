@@ -67,6 +67,11 @@ class ClaudeRefusal(RuntimeError):
     """안전 분류기가 응답을 거절했다 (stop_reason == "refusal")."""
 
 
+# 규정 질문 한 단계(검토·감사·종합)의 출력 상한. 정상 질문 574건의 세 단계 합계가 최대 6,536토큰이라(2026-12-02 실측)
+# 한 단계에 이만큼이면 잘리지 않는다 — 길게 쓰게 만드는 질문의 비용만 막는다.
+ANSWER_TOKENS = 8000
+
+
 class OcrTruncated(RuntimeError):
     """OCR 출력이 max_tokens에서 잘렸다. 같은 PDF로 다시 불러도 다시 잘리므로 재시도하지 않는다."""
 
@@ -172,7 +177,7 @@ async def coordinate(system: str, user: str) -> str:
     try:
         async with _get_client().messages.stream(
             model=CLAUDE_MODEL,
-            max_tokens=16000,
+            max_tokens=ANSWER_TOKENS,
             system=system,
             messages=[{"role": "user", "content": user}],
             output_config={"effort": CLAUDE_EFFORT},
@@ -200,6 +205,10 @@ async def coordinate(system: str, user: str) -> str:
         if parts:
             raise StreamStarted("refusal after partial output", partial="".join(parts))
         raise ClaudeRefusal(str(final.stop_details))
+    if final.stop_reason == "max_tokens":  # 잘린 답(글이 하나도 없는 경우 포함)을 온전한 답으로 저장·캐시하지 않는다
+        if parts:
+            raise StreamStarted("출력 상한에서 잘림", partial="".join(parts))
+        raise RuntimeError("출력 상한에서 잘림 (글 없음)")
     return "".join(parts)
 
 

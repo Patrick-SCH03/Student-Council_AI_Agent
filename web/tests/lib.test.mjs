@@ -599,3 +599,23 @@ test("사업계획서 교차 리뷰 반영: 2월의 '1학기'는 그해, 연도�
   const long = planFileName({ org: "소프트웨어융합공학과 학생회", title: "가".repeat(40), meeting: "2학기 6차 정기총회", start: "2026-12-03" });
   assert.ok(long.endsWith("사업계획서") && [...long].length <= 56 + 10, long);
 });
+
+import { handOff, takeHandOff } from "../src/lib/ask-handoff.ts";
+
+test("질문 넘기기: 화면 안에서 고른 그 질문만 한 번 보내고, 바깥 링크의 질문은 보내지 않는다", () => {
+  assert.equal(takeHandOff("남이 만든 질문"), false);
+  handOff("증빙서류는?");
+  assert.equal(takeHandOff("다른 질문"), false);
+  assert.equal(takeHandOff("증빙서류는?"), false); // 어긋나면 비운다
+  handOff(" 증빙서류는? ");
+  assert.equal(takeHandOff("증빙서류는?"), true);
+  assert.equal(takeHandOff("증빙서류는?"), false);
+});
+
+test("정산 붙여넣기: 수식으로 읽히는 글은 막고 칸·줄을 나누는 글자는 빼며 금액은 그대로 둔다", () => {
+  const { spends } = { spends: [{ date: "3/2", project: "=축제", detail: "@SUM(A1)\t9", amount: -500, account: "사업비" }] };
+  const summary = [{ project: "=축제", order: 1, budget: null, spent: -500, diff: null, rows: spends.map((x) => ({ ...x, month: 3, day: 2, receipt: "1-1" })) }];
+  const lines = settleTsv(summary).split("\n");
+  assert.equal(lines[1], ["사업비", 3, 2, "'=축제", "'@SUM(A1) 9", -500, "1-1"].join("\t"));
+  assert.equal(lines[2].split("\t")[3], "'=축제 합계");
+});

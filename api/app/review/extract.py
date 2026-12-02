@@ -78,6 +78,8 @@ def extract_file(filename: str, data: bytes) -> Extracted:
         raise UnsupportedFile(str(e)) from e
     except SheetTooLarge as e:
         raise UnsupportedFile(str(e)) from e
+    except (MemoryError, RecursionError):
+        raise  # 손상이 아니라 상한을 넘은 것 — isolate가 '너무 커요'로 알리고 한도에 센다
     except Exception as e:  # noqa: BLE001 - 손상·암호화 파일은 이유를 사용자 문구로 바꾼다
         raise UnsupportedFile("파일을 열지 못했어요. 암호가 걸려 있거나 손상된 파일인지 확인해 주세요.") from e
     text = tame(text)  # 이후 모든 검사·추출·화면이 같은 글을 본다

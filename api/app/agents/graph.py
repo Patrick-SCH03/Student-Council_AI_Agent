@@ -14,6 +14,8 @@
 import asyncio
 import operator
 import os
+import re
+import unicodedata
 from typing import Annotated, TypedDict
 
 from langgraph.graph import END, StateGraph
@@ -71,6 +73,37 @@ def _report_fallback(stage: str) -> None:
     claude_agents._writer()({"fallback": stage})
 
 
+# 프롬프트의 구역을 나누는 태그. 질문·이력·근거에 같은 꼴이 들어오면 구역을 닫고 지시를 끼워 넣을 수 있다
+# (보안 점검 2026-12-02). 우리 태그 이름만 바꿔서 '<표 1>' 같은 보통 글은 그대로 둔다.
+_PROMPT_TAG = re.compile(
+    r"<(?=[\s\u00ad\u200b-\u200f\u2060\ufeff]{0,32}/?[\s\u00ad\u200b-\u200f\u2060\ufeff]{0,32}(?:documents?|source|content|question|question_type|history|original_question|"
+    r"regulations|audit_records|reviewer_analysis|auditor_analysis|followups)\b)",
+    re.IGNORECASE,
+)
+
+
+def _plain(text: str) -> str:
+    """프롬프트에 넣을 바깥 글: 우리 구역 태그의 '<'를 '〈'로 바꿔 글자로만 읽히게 한다."""
+    return _PROMPT_TAG.sub("〈", text)
+
+
+def _name_key(name: str) -> str:
+    """모델이 옮겨 적은 문서 이름을 파일 이름과 맞추는 열쇠 (공백·밑줄·낫표·확장자·가운뎃점 차이는 같은 이름)."""
+    name = re.sub(r"[_「」『』]", "", unicodedata.normalize("NFC", name))
+    return citation_graph.normalize_doc_name(re.sub(r"\.pdf$", "", name.strip(), flags=re.IGNORECASE))
+
+
+def _cited(citations: list[Citation], hits: list[dict]) -> list[Citation]:
+    """모델이 적은 인용 가운데 실제로 보여 준 문서만 남긴다 — 없는 문서가 '근거 문서'로 보이지 않게.
+
+    운영 인용 2,495건 중 어긋난 것은 1건뿐이라(2026-12-02 실측) 정상 답변의 근거는 줄지 않는다.
+    """
+    names = {_name_key(h["source_file"]): h["source_file"] for h in hits}
+    return [
+        Citation(source_file=names[key], snippet=c.snippet) for c in citations if (key := _name_key(c.source_file)) in names
+    ]
+
+
 # 인용문(snippet)은 원문 복사가 아니라 에이전트가 실명 금지 규칙 아래에서 쓴다.
 # 번호 인용으로 출력 토큰을 아끼는 방안을 시도했으나, 코드가 원문을 그대로 옮기면
 # 감사보고서 곳곳(명단·의결 의견·서명)의 실명이 근거 패널에 노출된다 — 평가셋
@@ -84,7 +117,7 @@ def _format_hits(hits: list[dict]) -> str:
     if not hits:
         return "<documents>(검색된 문서가 없습니다. 문서가 색인되어 있는지 확인이 필요합니다.)</documents>"
     body = "\n".join(
-        f"<document index=\"{i}\">\n<source>{h['source_file']}</source>\n<content>\n{mask_text(h['text'])}\n</content>\n</document>"
+        f"<document index=\"{i}\">\n<source>{_plain(h['source_file'])}</source>\n<content>\n{_plain(mask_text(h['text']))}\n</content>\n</document>"
         for i, h in enumerate(hits, 1)
     )
     return f"<documents>\n{body}\n</documents>"
@@ -100,9 +133,9 @@ def _format_history(history: list[dict]) -> str:
     for item in history[-3:]:
         # 이력은 클라이언트가 보내는 값이다. 거절된 이전 질문의 이름이 여기 남아 있으므로
         # 마스킹해서 넣는다 — 라우터(LLM)에도 실명이 닿지 않게.
-        lines.append(f"- 질문: {mask_text(item.get('question', ''))}")
+        lines.append(f"- 질문: {_plain(mask_text(item.get('question', '')))}")
         # 자른 뒤 마스킹하면 500자 경계에 걸친 이름·번호가 지워지지 않은 조각으로 남는다
-        answer = mask_text(item.get("answer") or "")[:500]
+        answer = _plain(mask_text(item.get("answer") or ""))[:500]
         lines.append(f"  답변 요약: {answer}")
     lines.append("</history>")
     return "\n".join(lines) + "\n\n"
@@ -152,7 +185,7 @@ async def route_node(state: AgentState) -> AgentState:
         precedents = any(k in query for k in ("사례", "판례", "처분 내역", "이력"))
         return {"route": route, "standalone_query": query, "needs_precedents": precedents}
 
-    user = prompts.ROUTER_USER.format(history=_format_history(history), query=query)
+    user = prompts.ROUTER_USER.format(history=_format_history(history), query=_plain(query))
     try:
         # 분류 + 한 문장 재작성뿐이라 출력이 짧다 — max_tokens를 낮게 둬 지연 상한을 묶는다
         decision: RouteDecision = await claude_agents.structured(
@@ -198,18 +231,25 @@ async def retrieve_node(state: AgentState) -> AgentState:
         print(f"질의 임베딩 실패, 키워드 검색만으로 진행: {brief(e)}")
         _report_fallback("retrieve")
         query_vec, keyword_only = None, True
-    reg_hits, audit_brief, audit_full = await asyncio.gather(
-        asyncio.to_thread(
-            store.search, query, K_REGULATION, "regulation", 3, query_vec, keyword_only
-        ),
-        # 검토 에이전트가 참고할 감사 선례 (실제 적용 사례 확인용)
-        asyncio.to_thread(store.search, query, 2, "audit", 3, query_vec, keyword_only),
-        # 접미사는 키워드 검색 쪽에만 붙는다 — 벡터는 같은 질의 임베딩을 재사용해 질의당 임베딩 호출을 1회로 묶는다
-        # (무료 등급 한도(Voyage 분당 3요청 등)에서는 호출을 2회로 두면 동시 질문 하나에도 한도를 넘는다)
-        asyncio.to_thread(
-            store.search, f"{query} 감사 처분 사례", K_AUDIT, "audit", 3, query_vec, keyword_only
-        ),
-    )
+
+    def searches(vec: list[float] | None, only_keywords: bool):
+        return asyncio.gather(
+            asyncio.to_thread(store.search, query, K_REGULATION, "regulation", 3, vec, only_keywords),
+            # 검토 에이전트가 참고할 감사 선례 (실제 적용 사례 확인용)
+            asyncio.to_thread(store.search, query, 2, "audit", 3, vec, only_keywords),
+            # 접미사는 키워드 검색 쪽에만 붙는다 — 벡터는 같은 질의 임베딩을 재사용해 질의당 임베딩 호출을 1회로 묶는다
+            # (무료 등급 한도(Voyage 분당 3요청 등)에서는 호출을 2회로 두면 동시 질문 하나에도 한도를 넘는다)
+            asyncio.to_thread(store.search, f"{query} 감사 처분 사례", K_AUDIT, "audit", 3, vec, only_keywords),
+        )
+
+    try:
+        reg_hits, audit_brief, audit_full = await searches(query_vec, keyword_only)
+    except Exception as e:  # noqa: BLE001 - 벡터 색인이 어긋나도(차원 불일치 등) 모든 질문이 오류가 되지 않게
+        if keyword_only:
+            raise
+        print(f"벡터 검색 실패, 키워드 검색만으로 진행: {brief(e)}")
+        _report_fallback("retrieve")
+        reg_hits, audit_brief, audit_full = await searches(None, True)
     # 한 사안에 대한 처분이 여러 건이면 보고서에 연속으로 나열된다.
     # 인접 청크를 붙여야 목록 일부만 답변되는 일을 막을 수 있다.
     audit_full = await asyncio.to_thread(
@@ -261,8 +301,11 @@ async def reviewer_node(state: AgentState) -> AgentState:
         )
         return {"reviewer": result, "citations": result.citations}
 
-    user = prompts.REVIEWER_USER.format(query=query, regulations=_format_hits(hits))
-    result: ReviewerResult = await claude_agents.structured(prompts.REVIEWER_SYSTEM, user, ReviewerResult)
+    user = prompts.REVIEWER_USER.format(query=_plain(query), regulations=_format_hits(hits))
+    result: ReviewerResult = await claude_agents.structured(
+        prompts.REVIEWER_SYSTEM, user, ReviewerResult, max_tokens=claude_agents.ANSWER_TOKENS
+    )
+    result = result.model_copy(update={"citations": _cited(result.citations, hits)})
     return {"reviewer": result, "citations": result.citations}
 
 
@@ -289,11 +332,14 @@ async def auditor_node(state: AgentState) -> AgentState:
         return {"auditor": result, "citations": result.citations}
 
     user = prompts.AUDITOR_USER.format(
-        query=query,
+        query=_plain(query),
         regulations=_format_hits(reg_hits),
         audit_records=_format_hits(audit_hits),
     )
-    result: AuditorResult = await claude_agents.structured(prompts.AUDITOR_SYSTEM, user, AuditorResult)
+    result: AuditorResult = await claude_agents.structured(
+        prompts.AUDITOR_SYSTEM, user, AuditorResult, max_tokens=claude_agents.ANSWER_TOKENS
+    )
+    result = result.model_copy(update={"citations": _cited(result.citations, reg_hits + audit_hits)})
     return {"auditor": result, "citations": result.citations}
 
 
@@ -320,18 +366,18 @@ async def coordinator_node(state: AgentState) -> AgentState:
         history=_format_history(state.get("history") or []),
         # 재작성은 "그래도 같은가요?" 같은 가리킴 표현을 지우기 쉬워, 사용자가 쓴 원문을 함께 준다
         original_question=(
-            f"\n<original_question>\n{original}\n</original_question>\n" if original != query else ""
+            f"\n<original_question>\n{_plain(original)}\n</original_question>\n" if original != query else ""
         ),
         question_type=reviewer.question_type.value if reviewer else "-",
-        query=query,
-        violation=reviewer.violation if reviewer else "분석 실패",
+        query=_plain(query),
+        violation=_plain(reviewer.violation) if reviewer else "분석 실패",
         reviewer_risk=reviewer.risk_level.value if reviewer else "-",
-        reviewer_reasoning=reviewer.reasoning if reviewer else "-",
-        reviewer_recommendation=reviewer.recommendation if reviewer else "-",
-        compliance=auditor.compliance if auditor else "분석 실패",
+        reviewer_reasoning=_plain(reviewer.reasoning) if reviewer else "-",
+        reviewer_recommendation=_plain(reviewer.recommendation) if reviewer else "-",
+        compliance=_plain(auditor.compliance) if auditor else "분석 실패",
         sanction_likelihood=auditor.sanction_likelihood.value if auditor else "-",
-        auditor_reasoning=auditor.reasoning if auditor else "-",
-        auditor_recommendation=auditor.recommendation if auditor else "-",
+        auditor_reasoning=_plain(auditor.reasoning) if auditor else "-",
+        auditor_recommendation=_plain(auditor.recommendation) if auditor else "-",
     )
     try:
         markdown = await claude_agents.coordinate(prompts.COORDINATOR_SYSTEM, user_prompt)
@@ -346,7 +392,7 @@ async def coordinator_node(state: AgentState) -> AgentState:
 
 
 PARTIAL_ANSWER_NOTICE = (
-    "\n\n> 답변을 만드는 중에 연결이 끊겨 여기까지만 보여드려요. "
+    "\n\n> 답변을 끝까지 만들지 못해 여기까지만 보여드려요. "
     "아래 규정 검토·감사 분석 내용을 참고하시고, 필요하면 다시 질문해 주세요."
 )
 

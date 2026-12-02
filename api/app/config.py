@@ -1,6 +1,7 @@
 """앱 전역 설정. .env를 로드하고, 모델 키가 없으면 목업 모드로 동작한다."""
 
 import os
+import secrets
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -8,7 +9,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # 릴리스 태그와 같이 올린다. /api/health로 배포본이 어떤 버전인지 확인한다.
-APP_VERSION = "3.4.1"
+APP_VERSION = "3.4.2"
 
 # 질문 분류·규정 검토·감사 분석·종합 조정·문서 OCR은 Claude, 검색 임베딩은 Gemini(기본) 또는 Voyage가 맡는다.
 CLAUDE_API_KEY: str | None = os.getenv("CLAUDE_API_KEY") or os.getenv("ANTHROPIC_API_KEY") or None
@@ -61,8 +62,43 @@ DEFAULT_LIMITS: dict[str, int] = {
 # 미설정 시 관리자 엔드포인트를 열어두지 않고 503으로 차단한다 (공개 배포 사고 방지).
 ADMIN_TOKEN: str | None = os.getenv("ADMIN_TOKEN") or None
 
+
+def _stored_salt() -> str | None:
+    """볼륨에 한 번 만들어 두는 무작위 값. 서명·해시 열쇠를 ADMIN_TOKEN과 나눈다 — 토큰을 바꿔도 한도·피드백이 그대로이고,
+    서명이 새도 토큰을 짐작할 실마리가 되지 않는다. 값은 화면·로그·백업에 나오지 않는다.
+
+    ADMIN_TOKEN이 없는 로컬은 만들지 않는다(서명이 필요한 기능이 꺼진 상태 그대로). 쓰지 못하면 None → ADMIN_TOKEN.
+    """
+    if not ADMIN_TOKEN:
+        return None
+    path = DATA_DIR / "hash_salt"
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        # 다 쓴 파일을 이름만 붙인다(이미 있으면 그대로) — 도중에 꺼져도 반쪽짜리 값이 남지 않는다
+        if not path.exists():
+            draft = DATA_DIR / f"hash_salt.{secrets.token_hex(4)}"
+            fd = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                with os.fdopen(fd, "w", encoding="ascii") as f:
+                    f.write(secrets.token_hex(32))
+                try:
+                    os.link(draft, path)
+                except FileExistsError:
+                    pass
+            finally:
+                draft.unlink(missing_ok=True)
+        value = path.read_text(encoding="ascii").strip()
+    except (OSError, ValueError) as e:
+        print(f"해시 열쇠 파일을 쓰지 못해 ADMIN_TOKEN을 쓴다: {type(e).__name__}")
+        return None
+    if len(value) < 32:
+        print("해시 열쇠 파일이 온전하지 않아 ADMIN_TOKEN을 쓴다")
+        return None
+    return value
+
+
 # IP 원문은 저장하지 않고 이 값을 섞은 해시만 남긴다.
-IP_HASH_SALT: str = os.getenv("IP_HASH_SALT") or ADMIN_TOKEN or "inha-sc-local"
+IP_HASH_SALT: str = os.getenv("IP_HASH_SALT") or _stored_salt() or ADMIN_TOKEN or "inha-sc-local"
 # 위 값이 공개 상수로 떨어졌는지. 그 상태로 서명을 만들면 누구나 계산할 수 있어
 # 서명이 필요한 기능(피드백)은 끈다 — 관리자 API의 fail-closed와 같은 원칙.
 SIGNING_KEY_IS_PUBLIC: bool = not (os.getenv("IP_HASH_SALT") or ADMIN_TOKEN)

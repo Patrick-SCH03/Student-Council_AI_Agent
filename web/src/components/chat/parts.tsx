@@ -206,7 +206,7 @@ export const MARKDOWN_STYLE =
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
     <div className={MARKDOWN_STYLE}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={["img"]} unwrapDisallowed>{text}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={["img", "a"]} unwrapDisallowed>{text}</ReactMarkdown>
     </div>
   );
 });

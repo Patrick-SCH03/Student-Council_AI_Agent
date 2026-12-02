@@ -18,6 +18,7 @@ import {
   paths,
 } from "@/components/chat/parts";
 import { answerLabel } from "@/lib/answer";
+import { takeHandOff } from "@/lib/ask-handoff";
 import { SendArrow } from "@/components/shell/AskBox";
 import { INPUT_FIELD, INPUT_PILL, SEND_BUTTON } from "@/lib/ui";
 
@@ -269,6 +270,7 @@ export default function AskPage() {
   };
 
   // 홈에서 고른 질문(/ask?q=…)은 한 번만 보내고 주소에서 지운다 — 새로고침으로 다시 보내지 않게.
+  // 바깥 링크·새 탭으로 열었으면 입력칸에 채우기만 한다(보내는 것은 사용자가 누를 때).
   // useSearchParams는 정적 렌더에 Suspense 경계를 요구해 마운트 후 window에서 읽는다.
   const sentFromUrlRef = useRef(false);
   useEffect(() => {
@@ -277,7 +279,10 @@ export default function AskPage() {
     const q = new URLSearchParams(window.location.search).get("q")?.trim();
     if (!q) return;
     window.history.replaceState(null, "", window.location.pathname);
-    void send(q.slice(0, 1000));
+    const question = q.slice(0, 1000).trim();
+    if (takeHandOff(question)) void send(question);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 주소는 서버에 없어 마운트 후에 읽는다
+    else setInput(question);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 마운트 때 한 번만
   }, []);
 

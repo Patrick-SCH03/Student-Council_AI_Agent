@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, model_validator
 # 재정·회계 세칙의 재원 구분: 학생회비·교비지원금(제7조), 기금(제6조·제40조~). 참가비는 재원이 아니라 일회성 사업 수입으로
 # 지출에서 상계한다(제27조 제1항). 과자치비는 전공 학생회의 학생회비다(제12조 제3항).
 FUNDS = ("학생회비", "교비지원금", "기금")
+YEARS = (2000, 2100)  # 이 밖의 날짜는 '시작 며칠 전' 계산이 달력을 벗어나 유료 호출 뒤에 오류가 난다
 MAX_LINES = 20  # 지출 줄 상한 — 화면(web/src/lib/plan-model.ts MAX_LINES)과 같게. 넘으면 자르지 않고 거부한다
 
 
@@ -44,6 +45,8 @@ class PlanIn(BaseModel):
 
     @model_validator(mode="after")
     def _dates(self) -> "PlanIn":
+        if any(d and not YEARS[0] <= d.year <= YEARS[1] for d in (self.start, self.end, self.meeting_date)):
+            raise ValueError("날짜의 연도를 확인해 주세요")
         if self.end and self.end < self.start:
             raise ValueError("끝나는 날이 시작일보다 빨라요")
         if self.fee and not self.headcount:

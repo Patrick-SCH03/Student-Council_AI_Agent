@@ -64,14 +64,23 @@ async def _watchdog() -> None:
         faulthandler.cancel_dump_traceback_later()
 
 
+async def _log_parser_check() -> None:
+    from app.review import isolate
+
+    print(await asyncio.to_thread(isolate.self_check), flush=True)
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     # 문서 검토 스키마 예열(기동 때 + 6시간마다) — 기동(헬스체크)을 막지 않게 뒤에서 돈다
     warm = asyncio.create_task(review_service.keep_warm())
+    check = asyncio.create_task(_log_parser_check()) if not MOCK_MODE else None
     # 운영에서만 멈춤 감시 (로컬·테스트는 디버거로 멈출 수 있어 끈다)
     watch = asyncio.create_task(_watchdog()) if HANG_EXIT_SECONDS > 0 and not MOCK_MODE else None
     yield
     warm.cancel()
+    if check:
+        check.cancel()
     if watch:
         watch.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):  # 감시가 죽어 있었어도 종료는 그대로
@@ -108,7 +117,7 @@ def _body_limit(path: str, authorization: str | None = None) -> int:
     경로만 보고 주면 계정 없는 사람이 401을 받기 전에 수백 MB를 메모리에 올릴 수 있다(보안 점검 2026-12-02).
     """
     if path.startswith(("/api/index/", "/api/documents")) and security._token_ok(authorization):
-        return 512 * 1024 * 1024  # 관리자 토큰 전용 색인 옮기기
+        return 128 * 1024 * 1024  # 관리자 토큰 전용 색인 옮기기 (2,000청크 × 1,536차원 ≈ 65MB)
     if path == "/api/review/extract":
         return 16 * 1024 * 1024  # 문서 15MB + 여유
     if path == "/api/settings/notice/draft":

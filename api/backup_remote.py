@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app.config import ADMIN_TOKEN
+from remote_http import open_remote
 
 BACKUP_DIR = Path(__file__).resolve().parent / "backups"
 KEEP = 10
@@ -64,7 +65,7 @@ def main() -> int:
     req = urllib.request.Request(f"{args.url.rstrip('/')}/api/backup")
     req.add_header("Authorization", f"Bearer {args.token}")
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as res:
+        with open_remote(req, TIMEOUT) as res:
             partial.write_bytes(res.read())
     except urllib.error.HTTPError as e:
         print(f"백업 요청 실패: HTTP {e.code} (401이면 토큰 확인)", file=sys.stderr)
