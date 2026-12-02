@@ -1,8 +1,10 @@
 """파일 하나를 읽고 끝나는 자식 프로세스 (app/review/isolate.py가 부른다): 표준 입력 = 이름(JSON 한 줄) + 원본, 표준 출력 = JSON."""
 
 import json
+import logging
 import os
 import sys
+import warnings
 
 
 def _limit() -> None:
@@ -19,6 +21,8 @@ def _limit() -> None:
 
 def main() -> int:
     _limit()
+    logging.disable(logging.CRITICAL)  # 깨진 파일에서 파서가 쏟는 경고가 부모 메모리(stderr 파이프)에 쌓이지 않게
+    warnings.simplefilter("ignore")
     out = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)  # 라이브러리가 print해도 답(JSON)에 섞이지 않게
     from app.review.extract import UnsupportedFile, extract_file

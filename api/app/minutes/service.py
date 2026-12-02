@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from app.config import MOCK_MODE
 from app.notice import today_kst
 from app.privacy import brief, mask_obj, mask_text
+from app.prompt_text import plain
 from app.review.service import Usage
 
 MAX_CHARS = 20_000
@@ -121,7 +122,7 @@ async def organize(text: str, held_on: date | None, usage: Usage | None = None) 
 
     try:
         out = await claude_agents.structured(
-            SYSTEM, USER.format(held_on=held_on.isoformat() if held_on else "모름", text=masked),
+            SYSTEM, USER.format(held_on=held_on.isoformat() if held_on else "모름", text=plain(masked)),
             Minutes, max_tokens=6000, on_usage=usage.add, timeout=TIMEOUT,
         )
         return clean(out, held_on), "ai", usage

@@ -11,6 +11,7 @@ from app.plan import prompts
 from app.plan.build import assemble, render_text, to_blocks, to_budget_doc, to_text
 from app.plan.models import DraftLine, DraftStep, PlanDraft, PlanEdit, PlanIn, PlanOut, SuggestIn, Suggestion
 from app.privacy import brief, mask_obj, mask_text
+from app.prompt_text import plain
 from app.review.models import BudgetDoc, Finding
 from app.review.rules import check_budget
 from app.review.service import Usage, merge
@@ -66,7 +67,7 @@ CAP_BASIS = "사업안 예산은 인준받은 총예산을 넘을 수 없음 (�
 def masked(req: PlanIn) -> PlanIn:
     """모델에 보내기 전에 사용자가 적은 칸의 전화·계좌·이메일·등록 실명을 지운다."""
     fields = ("title", "org", "purpose", "target", "place", "activities", "meeting")
-    return req.model_copy(update={f: mask_text(getattr(req, f)) for f in fields})
+    return req.model_copy(update={f: plain(mask_text(getattr(req, f))) for f in fields})
 
 
 def _cap_finding(plan: PlanOut) -> list[Finding]:
@@ -148,7 +149,7 @@ async def suggest(req: SuggestIn, usage: Usage | None = None) -> str:
     """기획 개요 칸 하나(목적·주요 활동)를 채운다. 입력·출력 모두 마스킹한다."""
     usage = usage if usage is not None else Usage()
     fields = ("title", "org", "purpose", "target", "place", "activities")
-    req = req.model_copy(update={f: mask_text(getattr(req, f)) for f in fields})
+    req = req.model_copy(update={f: plain(mask_text(getattr(req, f))) for f in fields})
     if MOCK_MODE:
         return rule_suggest(req)
     from app.agents import claude_agents

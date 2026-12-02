@@ -21,7 +21,8 @@ _MONEY = re.compile(rf"^[\\₩￦]?\s*(?P<n>{_NUM})\s*(?P<man>만)?\s*(?:원|\(�
 _MONEY_HEAD = re.compile(r"비용|금액|총액|소요예산|예산액|가격")
 _OTHER_HEAD = re.compile(r"구분|항목|품목|품명|세부내용|단가|수량|예산출처|비고|산출|내역|내용|개수|관")
 _TOTAL = re.compile(r"^(?:총\s*액|합\s*계|총\s*합\s*계?|총\s*계|계|총\s*예산|총\s*비용|소요\s*예산|예산\s*총액|총\s*금액)(?:\s*\(.*\))?$")
-SUBTOTAL = re.compile(r"소\s*계|사업별\s*총\s*비용|총\s*사업\s*진행\s*비용")
+SUBTOTAL = re.compile(r"소계(?!약)|(?<![가-힣])소\s+계(?![가-힣])|사업별\s*총\s*비용|총\s*사업\s*진행\s*비용")
+# '장소 계약금'을 소계로 읽지 않는다
 # 판단 자료의 합계 단계: 사업별 총 비용 < N월(또는 상시사업) 총 사업 진행 비용 < 학기 총 사업 진행 비용
 PROJECT_TOTAL = re.compile(r"사업별\s*총\s*비용")
 GROUP_TOTAL = re.compile(r"(?P<name>\S+)\s*총\s*사업\s*진행\s*비용")
@@ -77,7 +78,8 @@ PARTIAL_TOTAL = re.compile(rf"제외|\({FUND}\)")
 def money(cell: str) -> tuple[int, str] | None:
     s = (cell or "").strip()
     m = _MONEY.match(s)
-    if not s or not m or re.search(r"[\d+]", m["tail"] or ""):  # '800,000원(자치비)+1,012,000원(각출비)'는 한 금액이 아니다
+    # '800,000원(자치비)+1,012,000원(각출비)'는 한 금액이 아니다. '(예비비 10% 포함)'의 숫자는 비율이다
+    if not s or not m or re.search(r"[\d+]", _RESERVE_RATE.sub("", m["tail"] or "")):
         return None
     value = int(m["n"].replace(",", "")) * (10_000 if m["man"] else 1)
     return value, (m["tail"] or "")
@@ -244,9 +246,13 @@ def check_block_totals(text: str, blocks: list[Block] | None = None) -> list[Fin
             continue
         expected = items + reserve
         note = total.tail + " " + " ".join(total.cells)
-        if not reserves and (rate := _RESERVE_RATE.search(note)):
+        rate = None if reserves else _RESERVE_RATE.search(note)
+        if rate:
             expected = items + items * int(rate[1]) // 100
-        if expected == total.amount or (not reserves and "예비비" in note and total.amount > items):
+            extra = total.amount - items  # 사업비 기준·총액 기준 어느 쪽 비율이든, 100원 안쪽 올림·버림까지 맞는 것으로 본다
+            if any(abs(extra - base * int(rate[1]) / 100) <= 100 for base in (items, total.amount)):
+                continue
+        if expected == total.amount or (not reserves and not rate and "예비비" in note and total.amount > items):
             continue  # 비율 없이 '예비비 포함'만 적은 총액은 숨은 예비비라 따로 판단하지 않는다
         report(b, total, expected, f"줄 합 {won(items)}" + (f" + 예비비 {won(reserve)}" if reserve else ""))
     return found

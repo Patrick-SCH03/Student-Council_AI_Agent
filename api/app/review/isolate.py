@@ -7,13 +7,16 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from app.review.extract import Extracted, UnsupportedFile
 from app.review.models import Finding
 
+SLOW_SECONDS = 10  # 이만큼 걸려 거절된 파일은 무거운 파일로 센다 — 공짜로 되풀이해 파서 자리를 잡지 못하게
 PARSE_SECONDS = 40  # 벽시계 상한. 실제 문서(오피스 198개·PDF 174개)는 대부분 1~2초
 MEMORY_MB = 1536  # 주소 공간 상한 (리눅스). 컨테이너 8GB에 동시 2개
 _API_ROOT = Path(__file__).resolve().parents[2]
@@ -25,8 +28,8 @@ _BLANK = ("CLAUDE_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "VOYAGE_API_K
 class TooHeavy(Exception):
     """시간·메모리 상한을 넘었다. UnsupportedFile과 달리 하루 한도에 센다 — 공짜로 되풀이해 파서 자리를 잡지 못하게."""
 
-    def __init__(self) -> None:
-        super().__init__("파일을 읽는 데 너무 오래 걸리거나 너무 커요. 필요한 쪽·시트만 남겨 다시 올려 주세요.")
+    def __init__(self, message: str = "파일을 읽는 데 너무 오래 걸리거나 너무 커요. 필요한 쪽·시트만 남겨 다시 올려 주세요.") -> None:
+        super().__init__(message)
 
 
 class ParserCrash(Exception):
@@ -36,17 +39,23 @@ class ParserCrash(Exception):
         super().__init__("지금은 파일을 읽을 수 없어요. 잠시 후 다시 시도해 주세요.")
 
 
+_ERROR_LINE = re.compile(r"^([A-Za-z_][\w.]{0,80}(?:Error|Exception|Exit|Interrupt))(?::|$)", re.ASCII)
+_FRAME_LINE = re.compile(r'^  File "[\w./\\: <>-]{1,300}", line \d+, in [\w<>]{1,80}$', re.ASCII)
+
+
 def _where(stderr: bytes) -> str:
-    """오류 종류와 마지막 위치만. 오류 문구에는 문서 글이 섞일 수 있어 남기지 않는다."""
-    lines = [line.strip() for line in stderr[-4096:].decode("utf-8", "replace").splitlines() if line.strip()]
-    at = next((line for line in reversed(lines) if line.startswith("File ")), "")
-    return f"{lines[-1].split(':')[0][:80] if lines else '?'} {at.replace(str(_API_ROOT), '')[:160]}".strip()
+    """오류 종류와 마지막 위치만. 오류 문구(여러 줄일 수 있다)에는 문서 글이 섞일 수 있어, 모양이 맞는 줄만 고른다."""
+    lines = stderr[-4096:].decode("utf-8", "replace").splitlines()
+    kind = next((m[1] for line in reversed(lines) if (m := _ERROR_LINE.match(line))), "?")
+    at = next((line.strip() for line in reversed(lines) if _FRAME_LINE.match(line)), "")
+    return f"{kind} {at.replace(str(_API_ROOT), '')[:160]}".strip()
 
 
 def extract_file(filename: str, data: bytes) -> Extracted:
     env = {k: os.environ[k] for k in _PASS if k in os.environ}
     env.update({k: "" for k in _BLANK})
     env.update(PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1", OPENBLAS_NUM_THREADS="1", PARSE_MEMORY_MB=str(MEMORY_MB))
+    started = time.monotonic()
     try:
         done = subprocess.run(  # noqa: S603 — 고정 명령, 셸 없음. 시간을 넘기면 자식을 죽인다
             [sys.executable, "-m", "app.review.worker"],
@@ -62,6 +71,8 @@ def extract_file(filename: str, data: bytes) -> Extracted:
         raise ParserCrash
     out = json.loads(done.stdout)
     if "error" in out:
+        if time.monotonic() - started > SLOW_SECONDS:
+            raise TooHeavy(out["error"])
         raise UnsupportedFile(out["error"])
     return Extracted(kind=out["kind"], text=out["text"], pages=out["pages"], findings=[Finding(**f) for f in out["findings"]])
 
@@ -69,7 +80,6 @@ def extract_file(filename: str, data: bytes) -> Extracted:
 def self_check() -> str:
     """기동 때 한 번: 작은 엑셀을 격리 경로로 읽어 본다. 컨테이너에서 자식 프로세스·상한이 맞는지 로그로 남긴다."""
     import io
-    import time
 
     from openpyxl import Workbook
 
