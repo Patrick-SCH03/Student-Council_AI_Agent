@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+# 워크플로 토큰은 저장소 읽기만 (기본 권한에 기대지 않는다)
+permissions:
+  contents: read
+
 jobs:
   api:
     name: Backend (lint-free import + smoke test)

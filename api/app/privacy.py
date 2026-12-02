@@ -67,6 +67,59 @@ _HOLD_MAX = 512  # 공백 없는 토막이 이보다 길면(URL·표) 앞부분�
 _PHONE_PREFIX = re.compile(r"01[016789][-.\s]?\d{0,4}[-.\s]?\d{0,4}$")
 
 
+# 버퍼 끝이 등록 실명의 앞부분('홍', '홍 길 ')이면 다음 조각에서 이름이 완성될 수 있다 — 그 시작점 앞까지만 내보낸다.
+# 공백 뒤는 확정이라는 위 규칙만으로는 '홍 길 ' + '동'처럼 띄어 쓴 이름이 조각 경계에서 샜다 (보안 점검 2026-12-02).
+def _prefix_pattern(name: str) -> str:
+    body = ""
+    for ch in reversed(name[1:-1]):
+        body = rf"(?:{re.escape(ch)}\s*{body})?"
+    return rf"{re.escape(name[0])}\s*{body}"
+
+
+_NAME_PREFIX: re.Pattern | None = (
+    re.compile("(?:" + "|".join(_prefix_pattern(n) for n in PRIVATE_NAMES if len(n) >= 2) + ")$") if PRIVATE_NAMES else None
+)
+
+_LONG_WS = re.compile(r"\s{9,}")
+MAX_LINE = 2000
+
+
+def tame(text: str) -> str:
+    """사용자 글을 정규식 검사에 넣기 전에 다듬는다 (보안 점검 2026-12-02).
+
+    공백이 9칸 넘게 이어지면 8칸(줄바꿈이 끼어 있으면 빈 줄 하나)으로 줄이고, 2,000자를 넘는 줄은 나눈다.
+    공백 반복이 연달아 있는 패턴은 긴 공백 뒤에서 실패할 때 경우의 수가 곱으로 늘고(금액 칸 250칸 2초·500칸 32초 실측),
+    한 줄이 아주 길면 줄 단위 패턴이 제곱 시간이 된다 — 문서 한 장으로 서버 전체가 멈춘다(re는 GIL을 놓지 않는다).
+    긴 줄은 안쪽 표의 행 사이(' / ') → 칸 사이(' | ') → 공백 순으로 나눈다: 칸 하나에 든 안쪽 표는 행 70개면 2,000자를
+    넘는데, 행 가운데를 자르면 그 행의 금액을 못 읽어 합계 검사가 빠진다(틀린 합계 200건 중 13건만 검출, 리뷰 12-02 실측).
+    """
+    if not text:
+        return text
+    text = _LONG_WS.sub(lambda m: "\n\n" if "\n" in m[0] else " " * 8, text)
+    if len(text) <= MAX_LINE or all(len(line) <= MAX_LINE for line in text.split("\n")):
+        return text
+    out: list[str] = []
+    for line in text.split("\n"):
+        while len(line) > MAX_LINE:
+            for sep, start in ((" / ", 1), (" | ", MAX_LINE // 2)):
+                at = line.rfind(sep, start, MAX_LINE)
+                if at > 0:
+                    head, line = line[:at], line[at + len(sep):]
+                    break
+            else:
+                at = line.rfind(" ", MAX_LINE // 2, MAX_LINE)
+                at = at + 1 if at > 0 else MAX_LINE
+                head, line = line[:at], line[at:]
+            out.append(head)
+        out.append(line)
+    return "\n".join(out)
+
+
+def brief(e: BaseException) -> str:
+    """로그·지표에 남길 오류 한 줄: 예외 종류 + 가린 앞부분. pydantic 오류의 input_value(문서 조각)는 싣지 않는다."""
+    return f"{type(e).__name__}: {mask_text(str(e).split('input_value', 1)[0])[:200]}"
+
+
 def _spans(text: str) -> list[tuple[int, int]]:
     spans = [m.span() for pat, _ in _PATTERNS for m in pat.finditer(text)]
     for pat in _NAME_PATTERNS:
@@ -121,6 +174,8 @@ class StreamMasker:
         cut = max(self._buf.rfind(ch) for ch in _WS) + 1
         cut = max(cut, len(self._buf) - _HOLD_MAX)
         if partial := _PHONE_PREFIX.search(self._buf):
+            cut = min(cut, partial.start())
+        if _NAME_PREFIX is not None and (partial := _NAME_PREFIX.search(self._buf)):
             cut = min(cut, partial.start())
         # 경계를 걸친 일치(공백 구분 전화번호 등)가 있으면 그 시작점까지만 내보낸다
         for start, end in _spans(self._buf):

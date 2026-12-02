@@ -12,7 +12,7 @@
 import re
 from datetime import date
 
-from app.privacy import mask_text
+from app.privacy import mask_text, tame
 from app.review.blocks import GROUP_TOTAL, PROJECT_TOTAL, TERM_TOTAL, check_block_totals, check_cross_tables, parse_blocks, row_of
 from app.review.models import Finding
 from app.review.numbers import korean_amount, to_int, won
@@ -25,8 +25,10 @@ CASH_LIMIT = 150_000
 # 숫자는 숫자·쉼표 바로 뒤에서 시작하지 않고(중간 자리에서 다시 맞추기 금지) 자릿수를 묶는다 — 긴 숫자열이 제곱 시간이 되지 않게(보안 점검)
 _NUM = r"(?<![\d,])(?:\d{1,3}(?:,\d{3}){1,5}|\d{1,15})(?![\d])"
 _UNIT = r"(?:\s*(?:원|명|인분|인|개|EA|ea|병|부|장|세트|회|팀|박스|매))?"
+# 항은 40개까지: '1+1+1+…'처럼 '='이 없는 긴 식은 시작점마다 끝까지 갔다 되돌아와 제곱 시간이 된다(2만 항 30초 실측).
+# 식 가운데(연산자 바로 뒤)에서는 시작하지 않는다 — 41항짜리 진짜 식의 뒷부분만 떼어 틀린 합으로 지적하지 않게.
 _FORMULA = re.compile(
-    rf"(?P<expr>(?:{_NUM}){_UNIT}(?:\s*[*×+]\s*(?:{_NUM}){_UNIT})+)\s*=\s*(?P<result>{_NUM})"
+    rf"(?<![*×+])(?<![*×+]\s)(?P<expr>(?:{_NUM}){_UNIT}(?:\s*[*×+]\s*(?:{_NUM}){_UNIT}){{1,40}})\s*=\s*(?P<result>{_NUM})"
 )
 _KOREAN = re.compile(rf"(?P<num>{_NUM})\s*원\s*\(\s*(?P<kor>[일이삼사오육칠팔구십백천만억\d\s]+원)\s*\)")
 _DATE_DAY = re.compile(
@@ -317,7 +319,7 @@ def check_vat(text: str) -> list[Finding]:
 def check_cash(text: str) -> list[Finding]:
     """'현금' 이 들어간 줄에서 15만 원을 넘는 금액을 찾는다 (현금영수증·현금IC는 제외)."""
     found = []
-    for line in text.splitlines():
+    for line in tame(text).splitlines():
         if not _CASH_WORD.search(line):
             continue
         # 표 줄(' | ')은 한 지출이라 나누지 않는다. 글 줄은 문장으로 나눠, '현금 대신 계좌이체'처럼 현금을 쓰지 말라는
@@ -409,6 +411,7 @@ def check_schedule_years(text: str) -> list[Finding]:
 
 
 def check_text(text: str) -> list[Finding]:
+    text = tame(text)  # 긴 공백·긴 줄을 줄인 뒤 검사한다 (정규식 시간 폭증 방지)
     blocks = parse_blocks(text)  # 예산표는 한 번만 읽어 두 검사가 함께 쓴다
     return [
         *check_schedule_years(text),

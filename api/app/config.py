@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # 릴리스 태그와 같이 올린다. /api/health로 배포본이 어떤 버전인지 확인한다.
-APP_VERSION = "3.4.0"
+APP_VERSION = "3.4.1"
 
 # 질문 분류·규정 검토·감사 분석·종합 조정·문서 OCR은 Claude, 검색 임베딩은 Gemini(기본) 또는 Voyage가 맡는다.
 CLAUDE_API_KEY: str | None = os.getenv("CLAUDE_API_KEY") or os.getenv("ANTHROPIC_API_KEY") or None
@@ -74,6 +74,11 @@ RETENTION_DAYS: int = int(os.getenv("RETENTION_DAYS", "365"))
 # 동시에 LLM 파이프라인을 돌리는 요청 상한. 한도는 완료된 요청만 세므로,
 # 응답이 끝나기 전에 몰려오는 요청을 여기서 막는다 (비용 폭주 방지).
 MAX_INFLIGHT_TOTAL: int = int(os.getenv("MAX_INFLIGHT_TOTAL", "5"))
+# 이벤트 루프가 이 시간(초) 넘게 멈추면 프로세스를 끝내 Railway가 다시 띄우게 한다 (0이면 끔). app/main.py _watchdog
+# 감시가 10초마다 타이머를 다시 맞추므로, 10초 이하로 두면 멀쩡한 서버가 스스로 꺼진다 — 켤 때는 30초 아래로 내려가지 않는다
+HANG_EXIT_SECONDS: int = int(os.getenv("HANG_EXIT_SECONDS", "90"))
+if 0 < HANG_EXIT_SECONDS < 30:
+    HANG_EXIT_SECONDS = 30
 
 # ---- 로그인 (v3: 문서 검토·법령 점검표·작업함만. 규정 질문은 익명)
 # Google OAuth 웹 클라이언트 ID (공개값). 없으면 로그인 API가 503으로 닫힌다.

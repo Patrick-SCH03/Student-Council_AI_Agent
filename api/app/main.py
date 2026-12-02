@@ -1,6 +1,7 @@
 """FastAPI 서버: 공개 API(헬스·SSE 채팅·피드백·방문 기록). 관리자 API는 app/admin.py."""
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import json
@@ -9,7 +10,7 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
@@ -30,24 +31,51 @@ from app.config import (
     RETENTION_DAYS,
     EMBEDDING_MODEL,
     SIGNING_KEY_IS_PUBLIC,
+    HANG_EXIT_SECONDS,
 )
-from app.privacy import StreamMasker, mask_obj, mask_text
+from app.privacy import StreamMasker, brief, mask_obj, mask_text
 from app.rag import store
 from app.minutes import api as minutes_api
 from app.plan import api as plan_api
 from app.law import api as law_api
 from app.review import api as review_api
 from app.review import service as review_service
+from app import security
 from app.security import is_admin_request
 
 MAX_QUERY_LENGTH = 1000
+
+async def _watchdog() -> None:
+    """이벤트 루프가 HANG_EXIT_SECONDS 넘게 멈추면 프로세스를 끝낸다 → Railway가 컨테이너를 다시 띄운다.
+
+    정규식처럼 GIL을 쥔 C 코드가 오래 돌면 스레드로 옮겨도 서버 전체가 멈추고, 파이썬 스레드로는 감시할 수 없다.
+    faulthandler의 타이머는 GIL 없이 도는 C 스레드라 그 상황에서도 동작한다: 10초마다 타이머를 다시 맞추고,
+    루프가 멈춰 다시 못 맞추면 타이머가 터져 스택을 로그에 찍고 종료한다. 몇 시간 멈출 일을 1~2분 재시작으로 바꾼다.
+    알려진 폭증 패턴은 고쳤지만(privacy.tame) 새 패턴·파서 결함에 대한 마지막 방어다 (보안 점검 2026-12-02).
+    """
+    import faulthandler
+    import sys
+
+    try:
+        while True:
+            faulthandler.dump_traceback_later(HANG_EXIT_SECONDS, exit=True, file=sys.stderr)
+            await asyncio.sleep(10)
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     # 문서 검토 스키마 예열(기동 때 + 6시간마다) — 기동(헬스체크)을 막지 않게 뒤에서 돈다
     warm = asyncio.create_task(review_service.keep_warm())
+    # 운영에서만 멈춤 감시 (로컬·테스트는 디버거로 멈출 수 있어 끈다)
+    watch = asyncio.create_task(_watchdog()) if HANG_EXIT_SECONDS > 0 and not MOCK_MODE else None
     yield
     warm.cancel()
+    if watch:
+        watch.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):  # 감시가 죽어 있었어도 종료는 그대로
+            await watch
 
 
 app = FastAPI(
@@ -73,9 +101,13 @@ class _BodyTooLarge(BaseException):
     """상한을 넘은 본문. Exception이 아니라 앱의 500 처리기를 지나 아래 미들웨어까지 그대로 올라온다."""
 
 
-def _body_limit(path: str) -> int:
-    """경로별 요청 본문 상한(바이트). 파일을 받는 곳만 크게, 나머지 JSON은 1MB."""
-    if path.startswith(("/api/index/", "/api/documents")):
+def _body_limit(path: str, authorization: str | None = None) -> int:
+    """경로별 요청 본문 상한(바이트). 파일을 받는 곳만 크게, 나머지 JSON은 1MB.
+
+    색인 옮기기의 큰 상한은 관리자 토큰이 맞을 때만 준다 — FastAPI는 인증 의존성보다 본문 해석을 먼저 해서,
+    경로만 보고 주면 계정 없는 사람이 401을 받기 전에 수백 MB를 메모리에 올릴 수 있다(보안 점검 2026-12-02).
+    """
+    if path.startswith(("/api/index/", "/api/documents")) and security._token_ok(authorization):
         return 512 * 1024 * 1024  # 관리자 토큰 전용 색인 옮기기
     if path == "/api/review/extract":
         return 16 * 1024 * 1024  # 문서 15MB + 여유
@@ -93,8 +125,9 @@ class _BodyLimit:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        limit = _body_limit(scope.get("path", ""))
-        declared = dict(scope.get("headers") or []).get(b"content-length", b"")
+        headers = dict(scope.get("headers") or [])
+        limit = _body_limit(scope.get("path", ""), headers.get(b"authorization", b"").decode("latin-1") or None)
+        declared = headers.get(b"content-length", b"")
         if declared.isdigit() and int(declared) > limit:
             return await self._reject(send)
         seen = 0
@@ -353,7 +386,18 @@ def _enforce_daily_limit(visitor_id: str | None, ip_hash: str | None = None) -> 
         )
 
 
-@app.post("/api/chat")
+def public_origin(request: Request) -> None:
+    """로그인 없는 공개 POST(질문·피드백·방문 기록)도 브라우저가 보낸 것이면 우리 화면에서 온 것만 받는다.
+
+    다른 사이트가 방문자 브라우저로 질문을 대신 보내 하루 전체 한도를 태우는 것을 막는다(보안 점검 2026-12-02).
+    Origin이 없는 요청(평가 스크립트·curl)은 그대로 받는다 — 브라우저의 교차 출처 POST에는 Origin이 항상 붙는다.
+    """
+    origin = request.headers.get("origin")
+    if origin and origin not in CORS_ORIGINS:
+        raise HTTPException(status_code=403, detail="허용되지 않은 요청이에요.")
+
+
+@app.post("/api/chat", dependencies=[Depends(public_origin)])
 async def chat(
     request: ChatRequest,
     http_request: Request,
@@ -564,7 +608,7 @@ async def chat(
                 visitor_id=visitor_id,
                 ip_hash=ip_hash,
                 is_admin=is_admin,
-                error=f"{type(e).__name__}: {e}",
+                error=brief(e),
                 stage_timings=_timings(),
                 cost_usd=_request_cost(),
                 fallback=_fallback(),
@@ -610,7 +654,7 @@ class FeedbackRequest(BaseModel):
     token: str = Field(min_length=16, max_length=64)
 
 
-@app.post("/api/feedback")
+@app.post("/api/feedback", dependencies=[Depends(public_origin)])
 def submit_feedback(request: FeedbackRequest):
     """답변 만족도 수집 (공개 — 사용자가 누르는 버튼)."""
     if not FEEDBACK_ENABLED:
@@ -628,7 +672,7 @@ class TrackRequest(BaseModel):
     visitor_id: str = Field(min_length=8, max_length=64)
 
 
-@app.post("/api/track")
+@app.post("/api/track", dependencies=[Depends(public_origin)])
 def track_visit(request: TrackRequest):
     db.add_visit(request.visitor_id)
     return {"ok": True}
@@ -645,4 +689,4 @@ try:
     if dropped := store.drop_stale_collections():
         print(f"옛 색인 컬렉션 삭제: {dropped}")
 except Exception as e:  # noqa: BLE001 - 정리 실패가 기동(헬스체크)을 막으면 크래시 루프가 된다
-    print(f"옛 색인 컬렉션 정리 실패, 건너뜀: {type(e).__name__}: {e}")
+    print(f"옛 색인 컬렉션 정리 실패, 건너뜀: {brief(e)}")

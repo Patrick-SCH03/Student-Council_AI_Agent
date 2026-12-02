@@ -9,7 +9,8 @@ import { PAGE } from "@/lib/ui";
 
 /** 돌아갈 주소는 이 사이트 안의 경로만 받는다 (외부 주소로 보내는 열린 리디렉션 방지) */
 function safeNext(raw: string | null): string {
-  return raw && raw.startsWith("/") && !raw.startsWith("//") ? raw : "/";
+  // 역슬래시·공백·탭·제어 문자가 있으면 버린다: 브라우저는 '/\\evil.com'·'/<탭>/evil.com'을 '//evil.com'(외부 주소)으로 읽는다
+  return raw && raw.startsWith("/") && !raw.startsWith("//") && !/[\\\u0000-\u0020\u007f]/.test(raw) ? raw : "/";
 }
 
 export default function LoginPage() {

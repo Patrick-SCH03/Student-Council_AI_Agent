@@ -7,6 +7,7 @@ import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from app.privacy import brief
 from app.auth import current_user, origin_guard
 from app.law import service
 from app.quota import metered
@@ -28,5 +29,5 @@ async def ask(body: service.AskIn, user: dict = Depends(current_user)) -> servic
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001 - 모델·법령 도구 오류는 지표에 남기고(metered) 다시 시도 안내
-        print(f"법령 질문 실패: {type(e).__name__}: {e}")
+        print(f"법령 질문 실패: {brief(e)}")
         raise HTTPException(status_code=503, detail="법령을 찾지 못했어요. 잠시 뒤 다시 시도해 주세요.") from e

@@ -10,7 +10,12 @@ import zipfile
 import zlib
 from xml.etree import ElementTree
 
+from defusedxml.ElementTree import fromstring as _safe_xml  # DTD·엔티티가 든 XML은 파서가 거절한다 (앞의 글자 검사에 더해)
+
 MAX_UNPACKED = 40 * 1024 * 1024  # 한 파일에서 풀어 읽을 총량
+# XML 태그 수 상한 — 표 칸 하나가 태그 35~40개라 100만이면 2만 5천 칸(표로 찬 200쪽 남짓). 표본 문서는 최대 8천 개.
+# '<w:p/>'만 채운 10MB(170만 개)가 8초·160MB를 썼다(리뷰 12-02 실측)
+MAX_TAGS = 1_000_000
 
 
 class OfficeError(ValueError):
@@ -173,8 +178,14 @@ def _xml_parts(data: bytes, pick) -> list[ElementTree.Element]:
             raise OfficeError("본문을 찾지 못했어요. 한글·워드에서 PDF로 저장해 올려 주세요.")
         if sum(i.file_size for i in infos) > MAX_UNPACKED:
             raise OfficeError("파일이 너무 커요. 내용을 나눠서 올려 주세요.")
-        # 파이썬 3.12의 expat은 엔티티 폭증을 막고, ElementTree는 외부 엔티티를 불러오지 않는다
-        return [ElementTree.fromstring(zf.read(i)) for i in infos]
+        # 선언 크기는 믿지 않고 실제로 푼 크기로 다시 센다. DTD가 든 XML은 받지 않는다(엔티티 확장 방지) — sheets.read_parts
+        from app.review.sheets import read_parts
+
+        bodies = read_parts(zf, infos, MAX_UNPACKED, OfficeError("파일이 너무 커요. 내용을 나눠서 올려 주세요."),
+                            OfficeError("파일을 열지 못했어요. 손상된 파일인지 확인해 주세요."))
+        if sum(body.count(b"<") for body in bodies) > MAX_TAGS:
+            raise OfficeError("파일이 너무 커요. 내용을 나눠서 올려 주세요.")
+        return [_safe_xml(body, forbid_dtd=True) for body in bodies]
 
 
 def _table(t: ElementTree.Element) -> list[str]:

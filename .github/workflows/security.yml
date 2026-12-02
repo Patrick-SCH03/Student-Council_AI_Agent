@@ -15,6 +15,10 @@ on:
       - api/requirements-lock.txt
       - web/package-lock.json
 
+# 워크플로 토큰은 저장소 읽기만 (기본 권한에 기대지 않는다)
+permissions:
+  contents: read
+
 jobs:
   python:
     name: Python 의존성 (pip-audit)

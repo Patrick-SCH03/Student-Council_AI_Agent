@@ -851,7 +851,8 @@ def purge_sessions(inactive_days: int) -> dict[str, int]:
             conn.execute(f"DELETE FROM sessions WHERE user_id IN ({stale})", cutoff)
             conn.execute(f"DELETE FROM ledger WHERE user_id IN ({stale})", cutoff)
             conn.execute(f"DELETE FROM contributions WHERE user_id IN ({stale})", cutoff)
-            users = conn.execute(f"DELETE FROM users WHERE id IN ({stale})", cutoff).rowcount
+            # 이용 제한한 계정은 행만 남긴다 — 막힌 동안 로그인 시각이 멈춰 있어, 지우면 1년 뒤 제한이 저절로 풀린다(보안 점검 12-02)
+            users = conn.execute(f"DELETE FROM users WHERE id IN ({stale}) AND blocked_at IS NULL", cutoff).rowcount
     return {"sessions": sessions, "users": users}
 
 
