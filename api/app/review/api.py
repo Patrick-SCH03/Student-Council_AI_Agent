@@ -20,6 +20,7 @@ from app.privacy import mask_text
 from app.quota import llm_slots, metered
 from app.review import service
 from app.review.extract import MAX_BYTES, UnsupportedFile
+from app.review.isolate import ParserCrash, TooHeavy
 from app.review.models import BudgetDoc, Finding
 
 TOO_BIG = "파일이 너무 커요. 15MB 이하로 올려 주세요."
@@ -50,13 +51,15 @@ async def extract(
     if int(request.headers.get("content-length") or 0) > MAX_BYTES:
         raise HTTPException(status_code=413, detail=TOO_BIG)
     try:
-        async with metered(user, "review-extract", DAILY_LIMIT, LIMIT_MESSAGE, free=(UnsupportedFile, HTTPException)) as usage:
+        async with metered(user, "review-extract", DAILY_LIMIT, LIMIT_MESSAGE, free=(UnsupportedFile, ParserCrash, HTTPException)) as usage:
             data = await request.body()
             if len(data) > MAX_BYTES:
                 raise HTTPException(status_code=413, detail=TOO_BIG)
             result = await service.extract(filename, data, usage)  # LLM 자리는 추출 호출 구간에서만 잡는다
-    except UnsupportedFile as e:
+    except (UnsupportedFile, TooHeavy) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
+    except ParserCrash as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
     source = await asyncio.to_thread(service.source_findings, result.file)  # 긴 글 검사가 다른 요청을 막지 않게
     cid = None
     if contribute:

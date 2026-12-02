@@ -2,11 +2,11 @@
 
 // 법령 점검표: 주제를 고르고 항목을 하나씩 확인한다. 판정은 하지 않고, 확인할 점과 근거 조문을 보여 준다.
 
-import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import RequireLogin from "@/components/auth/RequireLogin";
 import LawChat from "@/components/checklist/LawChat";
+import AskLink from "@/components/shell/AskLink";
 import PageHeader from "@/components/shell/PageHeader";
 import { type Basis, CHECKLISTS, type CheckItem, type ConsentInput, consentText } from "@/lib/checklists";
 import { josa } from "@/lib/format";
@@ -24,9 +24,9 @@ function BasisChip({ b }: { b: Basis }) {
       {label} ↗
     </a>
   ) : (
-    <Link href={{ pathname: "/ask", query: { q: `${josa(label, "은", "는")} 무슨 내용인가요?` } }} className={cls}>
+    <AskLink q={`${josa(label, "은", "는")} 무슨 내용인가요?`} className={cls}>
       {label}
-    </Link>
+    </AskLink>
   );
 }
 

@@ -155,12 +155,18 @@ export function settleIssues(summary: ProjectSummary[], spends: Spend[]): Issue[
   return issues;
 }
 
+/** 글 칸: 엑셀이 수식으로 읽는 첫 글자를 막고, 칸·줄을 나누는 글자를 뺀다 (입금 메모처럼 남이 쓴 글이 들어온다) */
+function cell(value: string): string {
+  const text = value.replace(/[\t\r\n]+/g, " ").trim();
+  return /^[=+\-@]/.test(text) ? `'${text}` : text;
+}
+
 /** 엑셀에 붙여 넣을 탭 구분 표 (사업별 정산서 열 순서) */
 export function settleTsv(summary: ProjectSummary[]): string {
   const out = [["계정", "월", "일", "사업명", "상세내용", "금액", "영수증번호"].join("\t")];
   for (const p of summary) {
-    for (const r of p.rows) out.push([r.account, r.month, r.day, p.project, r.detail, r.amount, r.receipt].join("\t"));
-    if (p.rows.length) out.push(["", "", "", `${p.project} 합계`, "", p.spent, ""].join("\t"));
+    for (const r of p.rows) out.push([cell(r.account), r.month, r.day, cell(p.project), cell(r.detail), r.amount, cell(r.receipt)].join("\t"));
+    if (p.rows.length) out.push(["", "", "", cell(`${p.project} 합계`), "", p.spent, ""].join("\t"));
   }
   return out.join("\n");
 }

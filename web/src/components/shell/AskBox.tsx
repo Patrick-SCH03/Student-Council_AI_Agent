@@ -5,6 +5,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { handOff } from "@/lib/ask-handoff";
 import { INPUT_FIELD, INPUT_PILL, SEND_BUTTON } from "@/lib/ui";
 
 export default function AskBox() {
@@ -15,9 +16,10 @@ export default function AskBox() {
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        const q = text.trim();
+        const q = text.trim().slice(0, 1000);
         if (!q) return;
-        router.push(`/ask?q=${encodeURIComponent(q.slice(0, 1000))}`);
+        handOff(q);
+        router.push(`/ask?q=${encodeURIComponent(q)}`);
       }}
       className={INPUT_PILL}
     >

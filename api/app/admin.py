@@ -7,6 +7,8 @@
 
 import io
 import json
+import math
+import re
 import tempfile
 import time
 import uuid
@@ -19,7 +21,7 @@ from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field, field_validator
 
 from app import db, events, notice
-from app.config import APP_VERSION, CLAUDE_MODEL, DEFAULT_LIMITS, EMBEDDING_MODEL, OCR_CACHE_DIR
+from app.config import APP_VERSION, CLAUDE_MODEL, DEFAULT_LIMITS, EMBEDDING_MODEL, MOCK_MODE, OCR_CACHE_DIR
 from app.privacy import PRIVATE_NAMES, brief
 from app.rag import citation_graph, store
 from app.security import admin_only
@@ -64,11 +66,13 @@ class ImportRequest(BaseModel):
     filename: str = Field(min_length=5, max_length=200)
     chunks: list[str] = Field(min_length=1, max_length=2000)
     embeddings: list[list[float]] = Field(min_length=1, max_length=2000)
+    embedding_model: str = Field(default="", max_length=80)  # 보낸 쪽의 임베딩 모델
 
     @field_validator("filename")
     @classmethod
     def _pdf_name(cls, v: str) -> str:
-        if not v.lower().endswith(".pdf") or "/" in v or "\\" in v:
+        # 이름은 프롬프트와 화면에 그대로 쓰인다 — 경로·줄바꿈·태그 글자를 받지 않는다
+        if not v.lower().endswith(".pdf") or re.search(r"[/\\<>\x00-\x1f\x7f]", v):
             raise ValueError("PDF 파일 이름만 받는다")
         return v
 
@@ -79,11 +83,16 @@ def import_document(request: ImportRequest):
 
     외부 API를 부르지 않아 몇 초 안에 끝나고, 로컬과 운영 색인이 똑같아진다.
     """
+    # 로컬이 다른 공급자의 임베딩이면 거절 — 빈 컬렉션은 처음 들어온 차원으로 굳어 질의 벡터와 어긋난다
+    if not MOCK_MODE and request.embedding_model != EMBEDDING_MODEL:
+        raise HTTPException(status_code=422, detail=f"임베딩 모델이 달라요. 서버는 {EMBEDDING_MODEL}을 써요.")
     if len(request.chunks) != len(request.embeddings):
         raise HTTPException(status_code=422, detail="청크와 임베딩 개수가 달라요.")
     dims = {len(e) for e in request.embeddings}
     if len(dims) != 1 or not 64 <= dims.pop() <= 8192:
         raise HTTPException(status_code=422, detail="임베딩 차원이 올바르지 않아요.")
+    if not all(math.isfinite(x) for e in request.embeddings for x in e):
+        raise HTTPException(status_code=422, detail="임베딩에 숫자가 아닌 값이 있어요.")
     if any(len(c) > 5000 for c in request.chunks):
         raise HTTPException(status_code=422, detail="청크가 너무 길어요.")
     if any(d["filename"] == request.filename for d in db.list_documents()):

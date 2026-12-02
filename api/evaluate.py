@@ -116,11 +116,12 @@ def _run_remote(url: str, query: str) -> dict:
     headers = {"Content-Type": "application/json"}
     # 관리자 토큰을 실으면 일일 한도에서 제외된다 (평가 자체가 한도에 막히지 않도록)
     from app.config import ADMIN_TOKEN
+    from remote_http import open_remote
 
     if ADMIN_TOKEN:
         headers["Authorization"] = f"Bearer {ADMIN_TOKEN}"
     req = urllib.request.Request(f"{url.rstrip('/')}/api/chat", data=body, headers=headers)
-    with urllib.request.urlopen(req, timeout=180) as res:
+    with open_remote(req, 180) as res:
         for raw in res.read().decode("utf-8").splitlines():
             raw = raw.strip()
             if raw.startswith("data:"):

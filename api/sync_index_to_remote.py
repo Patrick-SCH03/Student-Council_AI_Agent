@@ -14,8 +14,9 @@ import urllib.error
 import urllib.request
 
 from app import db
-from app.config import ADMIN_TOKEN, MOCK_MODE
+from app.config import ADMIN_TOKEN, EMBEDDING_MODEL, MOCK_MODE
 from app.rag import store
+from remote_http import open_remote
 
 TIMEOUT = 120
 
@@ -26,7 +27,7 @@ def _request(url: str, token: str, payload: dict | None = None) -> dict:
     req.add_header("Authorization", f"Bearer {token}")
     if data is not None:
         req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as res:
+    with open_remote(req, TIMEOUT) as res:
         return json.loads(res.read().decode("utf-8"))
 
 
@@ -55,7 +56,8 @@ def main() -> int:
         chunks, embeddings = store.export_doc(doc["doc_id"])
         try:
             res = _request(f"{base}/api/index/import", args.token,
-                           {"filename": name, "chunks": chunks, "embeddings": embeddings})
+                           {"filename": name, "chunks": chunks, "embeddings": embeddings,
+                            "embedding_model": EMBEDDING_MODEL})
             print(f"[{i:2d}/{len(local)}] 전송 {name} — {res['chunks']}청크")
             sent += 1
         except urllib.error.HTTPError as e:

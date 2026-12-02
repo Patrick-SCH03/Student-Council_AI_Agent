@@ -16,8 +16,9 @@ from app.config import CLAUDE_MODEL, MOCK_MODE
 from app.privacy import brief, mask_text
 from app.rag import store
 from app.review import prompts
-from app.review.extract import Extracted, extract_file
+from app.review.extract import Extracted
 from app.review.heuristic import heuristic_extract
+from app.review.isolate import extract_file
 from app.review.models import BudgetDoc, Finding
 from app.review.rules import check_budget
 from app.review.sheets import table_text

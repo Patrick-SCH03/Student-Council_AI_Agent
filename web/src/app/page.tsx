@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import AskBox from "@/components/shell/AskBox";
+import AskLink from "@/components/shell/AskLink";
 import SoonBadge from "@/components/shell/SoonBadge";
 import UpcomingEvents from "@/components/shell/UpcomingEvents";
 import { NavIcon, icons } from "@/components/shell/nav";
@@ -83,13 +84,13 @@ export default function HomePage() {
       <ul className="-mx-4 mt-3 flex snap-x gap-2 overflow-x-auto px-4 py-1.5 [scrollbar-width:none] sm:mx-auto sm:max-w-2xl sm:flex-wrap sm:justify-center sm:overflow-visible sm:px-0">
         {CHIPS.map((c) => (
           <li key={c.q} className="shrink-0">
-            <Link
-              href={{ pathname: "/ask", query: { q: c.q } }}
+            <AskLink
+              q={c.q}
               className="inline-flex snap-start items-center gap-1.5 whitespace-nowrap rounded-full bg-white px-3.5 py-2 text-[13px] font-semibold text-slate-700 shadow-[0_2px_10px_rgba(15,23,42,0.08)] ring-1 ring-slate-200/70 transition hover:-translate-y-0.5 hover:text-slate-950 motion-reduce:transition-none"
             >
               <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-indigo-400" />
               {c.text}
-            </Link>
+            </AskLink>
           </li>
         ))}
       </ul>
