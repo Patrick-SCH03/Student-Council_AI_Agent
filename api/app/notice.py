@@ -5,6 +5,7 @@ id는 올린 시각이라, 내용을 고쳐 다시 올리면 닫았던 사람에
 """
 
 import json
+import re
 import secrets
 from datetime import date, datetime, timedelta, timezone
 
@@ -44,7 +45,8 @@ def internal_href(v: str | None) -> str | None:
     v = (v or "").strip()
     if not v:
         return None
-    if not v.startswith("/") or v.startswith("//") or "\\" in v:
+    # 공백·탭·줄바꿈 같은 제어 문자도 막는다: 브라우저는 '/\t/evil.com'의 탭을 지우고 '//evil.com'으로 읽는다(보안 점검 12-02)
+    if not v.startswith("/") or v.startswith("//") or "\\" in v or any(ch <= " " or ch == "\x7f" for ch in v):
         raise ValueError("링크는 /privacy 처럼 이 사이트 안의 경로만 넣을 수 있어요.")
     return v
 
@@ -153,7 +155,9 @@ def tidy_draft(raw: NoticeDraft, today: date | None = None) -> dict:
     """모델 출력 → 올릴 수 있는 공지. 개인정보를 지우고 길이·날짜를 다듬는다."""
     from app.privacy import mask_text
 
-    text = " ".join(mask_text(raw.text).split())[:200]
+    # 공고문에 숨긴 지시로 주소·계좌가 공지에 실리지 않게: 주소와 9자리 넘는 숫자는 지운다(전화·이메일·하이픈 계좌는 mask_text)
+    cleaned = re.sub(r"(?:https?://|www\.)\S+|(?<![a-z0-9-])[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:/\S*)?", "", mask_text(raw.text), flags=re.I)
+    text = " ".join(re.sub(r"\d{9,}", "", cleaned).split())[:200]
     if not text:
         raise DraftError("공고문에서 공지로 쓸 내용을 찾지 못했어요. 글자가 잘 보이는 사진으로 다시 올려 주세요.")
     try:

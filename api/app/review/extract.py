@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 
 from pypdf import PdfReader
 
+from app.privacy import tame
 from app.review.models import Finding
 from app.review.office import OfficeError, docx_text, hwp_text, hwpx_text
 from app.review.sheets import SheetTooLarge, check_workbook, workbook_text
@@ -79,6 +80,7 @@ def extract_file(filename: str, data: bytes) -> Extracted:
         raise UnsupportedFile(str(e)) from e
     except Exception as e:  # noqa: BLE001 - 손상·암호화 파일은 이유를 사용자 문구로 바꾼다
         raise UnsupportedFile("파일을 열지 못했어요. 암호가 걸려 있거나 손상된 파일인지 확인해 주세요.") from e
+    text = tame(text)  # 이후 모든 검사·추출·화면이 같은 글을 본다
     if len(text.replace("\n", "").strip()) < 30:
         raise UnsupportedFile("글자를 읽지 못했어요. 스캔한 이미지 PDF라면 한글·워드에서 PDF로 다시 저장해 올려 주세요.")
     return Extracted(kind=kind, text=text[:MAX_TEXT], pages=pages, findings=findings)

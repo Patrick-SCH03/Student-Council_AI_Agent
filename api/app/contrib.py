@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends
 from app import db
 from app.auth import current_user, origin_guard
 from app.config import IP_HASH_SALT
-from app.privacy import mask_text
+from app.privacy import mask_text, tame
 
 CONSENT_VERSION = "2026-11-28"
 KINDS = ("review", "plan", "minutes")
@@ -50,6 +50,7 @@ def _role_name(m: re.Match) -> str:
 
 def listed_names(text: str) -> set[str]:
     """명단·성명 칸·호칭에서 사람 이름으로 보이는 2~4글자를 모은다. 직책·흔한 말은 뺀다."""
+    text = tame(text)
     names: set[str] = set()
 
     def add(token: str) -> None:
@@ -84,13 +85,39 @@ def deidentify(text: str, names: set[str] = frozenset()) -> str:
     지나치게 가리는 쪽을 택한다."""
     if not text:
         return text
-    text = mask_text(text)
+    text = mask_text(tame(text))
     text = _RRN.sub("[주민번호]", text)
     text = _STUDENT_ID.sub("[학번]", text)
     text = _ROLE_NAME.sub(_role_name, text)
-    for name in sorted(names | listed_names(text), key=len, reverse=True):
-        text = re.sub(rf"(?<![가-힣]){re.escape(name)}", "[이름]", text)
-    return text
+    return _mask_names(text, names | listed_names(text))
+
+
+_HANGUL_RUN = re.compile(r"[가-힣]+")
+
+
+def _mask_names(text: str, names: set[str]) -> str:
+    """한글 덩어리의 앞머리가 이름이면 [이름]으로 바꾼다 (이어 붙은 이름도: '홍길동김철수' → '[이름][이름]').
+
+    이름마다 re.sub를 돌리던 것을 한 번 훑기로 바꿨다 — 명단에 낱말 2,400개를 넣은 8KB 글 하나가
+    결과 저장을 44초 멈췄다(이름 512개부터 정규식 캐시가 넘쳐 매번 다시 컴파일, 보안 점검 리뷰 12-02 실측).
+    """
+    if not names:
+        return text
+    lengths = sorted({len(n) for n in names}, reverse=True)
+
+    def sub(m: re.Match) -> str:
+        run = m.group(0)
+        reach = {0: 0}  # 덩어리 앞에서부터 이름만으로 채울 수 있는 자리 → 이름 수
+        todo = [0]
+        for i in todo:  # 돌면서 늘어난다
+            for n in lengths:
+                if i + n not in reach and run[i:i + n] in names:
+                    reach[i + n] = reach[i] + 1
+                    todo.append(i + n)
+        end = max(reach)  # 옛 방식(이름마다 차례로 바꾸기)이 닿던 자리는 모두 여기 들어 있다 — 덜 가리는 일이 없다
+        return "[이름]" * reach[end] + run[end:]
+
+    return _HANGUL_RUN.sub(sub, text)
 
 
 def _deidentify_obj(obj, names: set[str] = frozenset()):

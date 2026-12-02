@@ -21,6 +21,7 @@ from app.review.blocks import (
     row_of,
     squash,
 )
+from app.privacy import tame
 from app.review.models import BudgetDoc, EventDate, Line
 from app.review.numbers import to_int
 from app.review.sheets import table_text
@@ -48,7 +49,7 @@ def meeting_date_from_filename(filename: str) -> str | None:
 
 
 def heuristic_extract(filename: str, text: str) -> BudgetDoc:
-    text = table_text(text)
+    text = tame(table_text(text))
     doc = BudgetDoc(title=filename.rsplit(".", 1)[0], meeting_date=meeting_date_from_filename(filename))
     section: str | None = None
     pending: list[str] = []

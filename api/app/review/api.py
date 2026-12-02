@@ -54,8 +54,7 @@ async def extract(
             data = await request.body()
             if len(data) > MAX_BYTES:
                 raise HTTPException(status_code=413, detail=TOO_BIG)
-            async with llm_slots:
-                result = await service.extract(filename, data, usage)
+            result = await service.extract(filename, data, usage)  # LLM 자리는 추출 호출 구간에서만 잡는다
     except UnsupportedFile as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     source = await asyncio.to_thread(service.source_findings, result.file)  # 긴 글 검사가 다른 요청을 막지 않게
@@ -82,8 +81,18 @@ class CheckIn(BaseModel):
     contribution_id: int | None = None
 
 
+MAX_DOC_JSON = 300_000  # 확인 표(BudgetDoc)·지적 목록의 JSON 길이 상한 — 화면이 보내는 값은 수 KB다
+
+
+def _bounded(*models) -> None:
+    """화면이 다시 보내는 구조(표·지적)에 긴 글을 실어 정규식·프롬프트를 부풀리지 못하게 한다(보안 점검 2026-12-02)."""
+    if sum(len(m.model_dump_json()) for m in models) > MAX_DOC_JSON:
+        raise HTTPException(status_code=413, detail="표가 너무 커요. 줄 수를 줄여 다시 시도해 주세요.")
+
+
 @router.post("/check")
 def check(body: CheckIn, user: dict = Depends(current_user)) -> dict:
+    _bounded(body.doc, *body.source)
     findings = service.check(body.doc, body.source)
     if body.contribution_id:
         # 이용자가 확인·수정한 값이 추출의 정답이다 — 본인 자료에만 붙는다
@@ -99,6 +108,7 @@ class NotesIn(BaseModel):
 
 @router.post("/notes")
 async def notes(body: NotesIn, user: dict = Depends(current_user)) -> dict:
+    _bounded(body.doc, *body.findings)
     try:
         async with metered(user, "review-notes", DAILY_LIMIT * 2, LIMIT_MESSAGE) as usage, llm_slots:
             found, _ = await service.notes(body.doc, body.text, body.findings, usage)

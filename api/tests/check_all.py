@@ -3025,6 +3025,438 @@ def _():
     assert "1234-5678" not in snip and "10-1234" not in snip, snip
 
 
+@case("Mythos 점검(정규식): 긴 공백·긴 줄·끝없는 식·'<c ' 반복도 금방 끝나고, 식 가운데에서 시작해 틀린 합을 지적하지 않는다")
+def _():
+    import time
+
+    from app import contrib
+    from app.privacy import MAX_LINE, tame
+    from app.review import blocks, sheets, textcheck
+
+    assert tame("금액" + " " * 5000 + "x") == "금액" + " " * 8 + "x"
+    assert tame("가\n" + " \n" * 3000 + "나") == "가\n\n나"  # 빈 줄 더미는 빈 줄 하나로
+    long = tame("가나다 " * 2000)
+    assert max(map(len, long.split("\n"))) <= MAX_LINE and long.replace("\n", "") == "가나다 " * 2000  # 나누기만 하고 글자는 그대로
+    assert tame("짧은 글  두 칸") == "짧은 글  두 칸"
+
+    started = time.monotonic()
+    blocks.parse_blocks("가나다 예산\n구분 | 금액\n" + "1" + " " * 4000 + "x | a\n")
+    textcheck.check_text("현금" + " " * 8000 + "x\n" + "항목 | =1" + " " * 8000 + "x\n" + "1+" * 29_000 + "1")
+    textcheck.check_cash("현금" + " " * 8000 + "x")
+    contrib.deidentify("대표" + " " * 40_000 + "x\n참석" + " " * 40_000 + "x")
+    contrib.listed_names("참석" + " " * 40_000 + "x")
+    sheets._STYLE_ATTR.sub(rb"\1", b"<c " * 60_000)
+    sheets._COL_STYLE.sub(rb"\1", b"<col " * 60_000)
+    assert time.monotonic() - started < 3, f"정규식이 느리다: {time.monotonic() - started:.1f}s"
+
+    # 단위가 낀 식의 가운데(450*15)부터 읽어 '108,000원 다르다'고 하던 오탐 (2026-2 총회 자료 실측)
+    assert [f for f in textcheck.check_text("플러스 친구 캐쉬 충전 | 17원/명*450 *15회 = 114,750원") if f.code == "formula"] == []
+    wrong = [f for f in textcheck.check_text("간식 7,700원 * 50개 = 385,001원") if f.code == "formula"]
+    assert len(wrong) == 1, wrong  # 진짜 틀린 식은 그대로 잡는다
+    assert [f for f in textcheck.check_text("3,000원 * 2개 + 1,000원 = 7,000원") if f.code == "formula"] == []
+
+
+@case("Mythos 점검(압축·엑셀): 선언 크기를 속인 항목·DTD가 든 XML은 거부하고, 수식 다시 계산은 칸 예산에서 멈춘다")
+def _():
+    import io
+    import struct
+    import tracemalloc
+    import zipfile
+    import zlib
+
+    from openpyxl import Workbook
+
+    from app.review import sheets
+    from app.review.extract import UnsupportedFile, extract_file
+
+    def forged(name: str, real_mb: int, method: int = zipfile.ZIP_DEFLATED) -> bytes:
+        """압축을 풀면 real_mb MB인 항목을, 크기 1KB·그 1KB의 CRC로 적어 둔다 (zipfile은 선언 크기에서 잘라 읽어 CRC도 맞는다)."""
+        body = b" " * (real_mb << 20)
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w", method) as z:
+            z.writestr(name, body)
+        raw = bytearray(b.getvalue())
+        at = raw.rfind(b"PK")
+        struct.pack_into("<I", raw, at + 16, zlib.crc32(body[:1000]))
+        struct.pack_into("<I", raw, at + 24, 1000)
+        return bytes(raw)
+
+    with zipfile.ZipFile(io.BytesIO(forged("x", 1))) as z:
+        assert len(z.read("x")) == 1000  # 속인 값이 zipfile의 검사를 통과한다는 전제 (그래서 직접 풀어 센다)
+
+    for name, fname in (("word/document.xml", "a.docx"), ("xl/workbook.xml", "a.xlsx"), ("Contents/section0.xml", "a.hwpx")):
+        data = forged(name, 80)
+        tracemalloc.start()
+        try:
+            extract_file(fname, data)
+            raise AssertionError("속인 크기가 통과했다")
+        except UnsupportedFile:
+            pass
+        peak = tracemalloc.get_traced_memory()[1] >> 20
+        tracemalloc.stop()
+        assert peak < 10, f"{fname}: 선언 크기를 넘겨 풀었다 ({peak}MB)"
+
+    honest = io.BytesIO()
+    with zipfile.ZipFile(honest, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("word/document.xml", b" " * (41 << 20))  # 선언이 정직해도 상한(40MB)을 넘으면 풀기 전에 거절
+    tracemalloc.start()
+    try:
+        extract_file("a.docx", honest.getvalue())
+        raise AssertionError("상한을 넘는 문서가 통과했다")
+    except UnsupportedFile:
+        pass
+    peak = tracemalloc.get_traced_memory()[1] >> 20
+    tracemalloc.stop()
+    assert peak < 10, f"풀기 전에 거절하지 않았다 ({peak}MB)"
+
+    packed = io.BytesIO()  # bzip2·lzma 항목은 zipfile이 상한 없이 푼다 — 오피스 문서에 없는 방식이라 받지 않는다
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_BZIP2) as z:
+        z.writestr("word/document.xml", b"<a/>")
+    try:
+        extract_file("a.docx", packed.getvalue())
+        raise AssertionError("bzip2 항목이 통과했다")
+    except UnsupportedFile:
+        pass
+
+    w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    bomb = f'<?xml version="1.0"?><!DOCTYPE d [<!ENTITY a "aaaaaaaaaa">]><w:document {w}><w:body><w:p><w:r><w:t>&a; 예산안 본문입니다 예산안 본문입니다 예산안</w:t></w:r></w:p></w:body></w:document>'
+    for payload in (bomb.encode(), bomb.encode("utf-16")):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr("word/document.xml", payload)
+        try:
+            extract_file("a.docx", b.getvalue())
+            raise AssertionError("DTD가 든 문서가 통과했다")
+        except UnsupportedFile:
+            pass
+
+    def small_book() -> bytes:
+        wb = Workbook()
+        ws = wb.active
+        for r in range(1, 21):
+            ws.cell(row=r, column=1, value=r)
+            ws.cell(row=r, column=2, value="=SUM(A1:A20)")
+        out = io.BytesIO()
+        wb.save(out)
+        return out.getvalue()
+
+    wb = Workbook()
+    ws = wb.active
+    for r in range(1, 3001):
+        ws.cell(row=r, column=1, value=r)
+        ws.cell(row=r, column=2, value="=SUM(A1:A3000)")  # 3천 칸 × 3천 수식 = 900만 칸
+    buf = io.BytesIO()
+    wb.save(buf)
+    codes = [f.code for f in sheets.check_workbook(buf.getvalue())]
+    assert codes.count("sheet_partial") == 1, codes  # 예산에서 멈추고, 멈췄다고 알린다
+    with patch.object(sheets, "MAX_VISIT", 10**12):
+        assert "sheet_partial" not in [f.code for f in sheets.check_workbook(small_book())]
+
+
+@case("Mythos 점검(요청): 색인 옮기기의 큰 본문은 관리자 토큰이 맞을 때만, 공개 POST는 다른 사이트 출처면 403, 링크·돌아갈 주소의 제어 문자 거절")
+def _():
+    from app import notice
+
+    big = b"[" + b"0," * 700_000 + b"0]"  # 1.4MB
+    assert client.post("/api/index/import", content=big, headers={"Content-Type": "application/json"}).status_code == 413
+    assert client.post("/api/index/import", content=big, headers={"Content-Type": "application/json", "Authorization": "Bearer wrong"}).status_code == 413
+    assert client.post("/api/index/import", content=big, headers={"Content-Type": "application/json", **AUTH}).status_code != 413
+    assert main._body_limit("/api/index/import") == main._body_limit("/api/chat")
+
+    visit = {"visitor_id": "visitor-origin-1"}
+    assert client.post("/api/track", json=visit, headers={"Origin": "https://evil.example"}).status_code == 403
+    assert client.post("/api/track", json=visit, headers={"Origin": "http://localhost:3000"}).status_code == 200
+    assert client.post("/api/track", json=visit).status_code == 200  # Origin 없는 요청(스크립트)은 그대로
+    assert client.post("/api/chat", json={"query": "학생회비", "visitor_id": "visitor-origin-1"}, headers={"Origin": "https://evil.example"}).status_code == 403
+    assert client.post("/api/feedback", json={"analysis_id": 1, "helpful": True, "token": "x" * 32, "visitor_id": "visitor-origin-1"},
+                       headers={"Origin": "https://evil.example"}).status_code == 403
+
+    for bad in ("/\t/evil.example", "/ /evil.example", "/\nevil", "/\\evil.example", "//evil.example"):
+        assert client.put("/api/settings/notice", json={"text": "x", "href": bad}, headers=AUTH).status_code == 422, repr(bad)
+    assert client.put("/api/settings/notice", json={"text": "x", "href": "/checklist?topic=privacy"}, headers=AUTH).status_code == 200
+    client.delete("/api/settings/notice", headers=AUTH)
+    d = notice.tidy_draft(notice.NoticeDraft(text="총회가 열려요. 신청 https://evil.example/x 계좌 110123456789 문의 www.evil.example", until=""))
+    assert "evil" not in d["text"] and "110123456789" not in d["text"] and d["text"].startswith("총회가 열려요."), d["text"]
+
+
+@case("Mythos 점검(개인정보·계정): 띄어 쓴 실명이 조각 경계에 걸려도 가리고, 근거는 가린 뒤 모델에 넣고, 차단한 계정은 미접속 정리에서 남는다")
+def _():
+    from app.agents.graph import _format_hits
+    from app.privacy import StreamMasker, brief
+
+    for chunks in (["대상은 홍 길 ", "동 입니다 "], ["대상은 홍", " 길", " 동", " 입니다 "], ["김", "테", "스트 님 "]):
+        m = StreamMasker()
+        out = "".join(m.feed(c) for c in chunks) + m.flush()
+        assert "길" not in out and "스트" not in out and "○○○" in out, (chunks, out)
+    m = StreamMasker()
+    assert m.feed("홍보 게시물을 올려요. ") + m.flush() == "홍보 게시물을 올려요. "  # 이름 첫 글자로 시작해도 이름이 아니면 그대로
+
+    hits = _format_hits([{"source_file": "24-1_중앙_정기감사_보고서.pdf", "text": "학생회장 홍길동(010-1234-5678)은 정직 처분을 받았다."}])
+    assert "홍길동" not in hits and "1234-5678" not in hits and "정직 처분" in hits, hits
+
+    class Fake(Exception):
+        pass
+
+    line = brief(Fake("1 validation error\n  input_value='예금주 홍길동 010-1234-5678 원문 조각'"))
+    assert line.startswith("Fake: ") and "홍길동" not in line and "원문" not in line and len(line) < 220, line
+
+    with db._connect() as conn:
+        for sub, blocked in (("old-blocked", "2020-01-02T00:00:00+00:00"), ("old-plain", None)):
+            conn.execute(
+                "INSERT INTO users (google_sub, email, name, role, created_at, last_login_at, blocked_at) VALUES (?, ?, '이름', 'member', ?, ?, ?)",
+                (sub, f"{sub}@inha.edu", "2020-01-01T00:00:00+00:00", "2020-01-01T00:00:00+00:00", blocked),
+            )
+        blocked_id = conn.execute("SELECT id FROM users WHERE google_sub = 'old-blocked'").fetchone()[0]
+    kept = db.add_contribution(user_id=blocked_id, kind="review", source="a.pdf", text="본문", result="{}", consent="v", name_keys="[]")
+    db.purge_sessions(365)
+    with db._connect() as conn:
+        left = {r[0] for r in conn.execute("SELECT google_sub FROM users WHERE google_sub IN ('old-blocked', 'old-plain')")}
+        gone = conn.execute("SELECT COUNT(*) FROM contributions WHERE id = ?", (kept,)).fetchone()[0]
+    assert left == {"old-blocked"}, left  # 지우면 이용 제한이 저절로 풀린다
+    assert gone == 0  # 계정 행만 남긴다 — 맡긴 자료까지 기한 없이 들고 있지 않는다
+
+
+@case("Mythos 점검(멈춤 감지·크기): 감시는 10초마다 종료 타이머를 다시 맞추고 끝날 때 해제하며, 화면이 다시 보내는 표가 너무 크면 413")
+def _():
+    import asyncio
+    import faulthandler
+
+    from app import auth
+
+    calls = []
+
+    real_sleep = asyncio.sleep
+    naps = []
+
+    async def nap(seconds):
+        naps.append(seconds)
+        await real_sleep(0)
+
+    async def go():
+        with patch.object(faulthandler, "dump_traceback_later", lambda t, **kw: calls.append(("arm", t, kw.get("exit")))), \
+                patch.object(faulthandler, "cancel_dump_traceback_later", lambda: calls.append(("cancel",))), \
+                patch.object(asyncio, "sleep", nap):
+            task = asyncio.create_task(main._watchdog())
+            for _ in range(8):
+                await real_sleep(0)
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    _run(go())
+    assert calls[0] == ("arm", main.HANG_EXIT_SECONDS, True) and calls[-1] == ("cancel",), calls
+    assert calls.count(calls[0]) >= 3 and set(naps) == {10}, (calls, naps)  # 10초마다 다시 맞춘다
+    assert main.HANG_EXIT_SECONDS >= 3 * 10  # 다시 맞추는 간격보다 넉넉히 길어야 멀쩡한 서버를 끄지 않는다
+    for given, want in (("5", "30"), ("0", "0"), ("120", "120")):  # 너무 짧게 주면 30초로 올린다 (0은 끔)
+        got = subprocess.run(
+            [sys.executable, "-c", "from app.config import HANG_EXIT_SECONDS as s; print(s)"],
+            env={**os.environ, "HANG_EXIT_SECONDS": given}, capture_output=True, text=True, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        ).stdout.strip()
+        assert got == want, (given, got)
+    assert main.HANG_EXIT_SECONDS >= 60  # 정상 요청을 죽이지 않을 만큼 넉넉해야 한다
+
+    c = _https_client()
+    with patch.object(auth, "_google_signing_key", lambda _t: _KEY.public_key()):
+        c.post("/api/auth/google", json={"credential": _make_token(sub="bigdoc", email="bigdoc@inha.edu")}, headers=_ORIGIN)
+    doc = {"title": "t", "expense": [{"item": "가" * 400_000, "amount": 1, "note": ""}]}
+    assert c.post("/api/review/check", json={"doc": doc, "source": []}, headers=_ORIGIN).status_code == 413
+    assert c.post("/api/review/notes", json={"doc": doc, "text": "본문", "findings": []}, headers=_ORIGIN).status_code == 413
+    assert c.post("/api/review/check", json={"doc": {"title": "t"}, "source": []}, headers=_ORIGIN).status_code == 200
+
+
+@case("점검 리뷰 반영(이름 가리기·긴 표 줄): 명단 낱말 수천 개도 금방 가리고 결과는 옛 방식과 같으며, 2,000자 넘는 안쪽 표는 행 사이에서 나눠 합계 검사가 그대로 돈다")
+def _():
+    import itertools
+    import re
+    import time
+
+    from app import contrib
+    from app.privacy import MAX_LINE, tame
+    from app.review.textcheck import check_text
+
+    def old(text, names):  # 고치기 전 방식 (이름마다 re.sub)
+        for name in sorted(names, key=len, reverse=True):
+            text = re.sub(rf"(?<![가-힣]){re.escape(name)}", "[이름]", text)
+        return text
+
+    names = {"가나다", "라마", "바사아자", "가나"}
+    for text in ("참석 가나다, 라마 그리고 바사아자님", "가나다라마 회의", "대가나다는 그대로", "가나 가나다 가나다라", "이름 없는 글 abc 123", ""):
+        assert contrib._mask_names(text, names) == old(text, names), text
+    assert contrib._mask_names("가나다라마", names) == "[이름][이름]"
+    assert contrib._mask_names("대가나다", names) == "대가나다"  # 낱말 가운데는 이름으로 보지 않는다
+    # 가장 긴 이름(다라마)을 먼저 고르면 '바'가 남는다 — 이름만으로 끝까지 채우는 길(가나·다라·마바)을 찾아야 한다
+    assert contrib._mask_names("가나다라마바", {"가나", "다라마", "다라", "마바"}) == "[이름][이름][이름]"
+
+    syllables = [chr(c) for c in range(0xAC00, 0xAC00 + 28 * 80, 28)]
+    crowd = ["".join(pair) for pair in itertools.islice(itertools.product(syllables, repeat=2), 5000)]
+    lines = ["참석: " + " ".join(crowd[i:i + 600]) for i in range(0, 5000, 600)]  # 줄마다 2,000자 안쪽
+    text = "\n".join(lines)
+    result = {"rows": [{"item": f"간식 구매 {i}", "note": crowd[i]} for i in range(150)]}
+    started = time.monotonic()
+    found = contrib.listed_names(text)
+    assert len(found) >= 4900, len(found)
+    masked = contrib.deidentify(text, found)
+    out = contrib._deidentify_obj(result, found)
+    assert time.monotonic() - started < 3, f"이름 가리기가 느리다: {time.monotonic() - started:.1f}s"
+    assert crowd[0] not in masked and crowd[-1] not in masked and out["rows"][7]["note"] == "[이름]"
+
+    # 칸 하나에 든 안쪽 표(행 100개, 2,000자 초과)의 합계가 5,000원 틀렸다 — 줄을 나눠도 잡아야 한다
+    amounts = [1000 * (i % 80 + 1) for i in range(100)]
+    rows = ["구분 | 세부내용 | 비용 | 예산 출처"] + [f"물품 | 행사 물품 {i}번 {i + 2}개 | {a:,}원 | 자치비" for i, a in enumerate(amounts)]
+    rows.append(f"총액 |  | {sum(amounts) + 5000:,}원 | ")
+    doc = "세부 사업 계획서\n새내기 배움터\n예산운영 | " + " / ".join(rows) + "\n"
+    assert max(map(len, doc.split("\n"))) > MAX_LINE
+    pieces = tame(doc).split("\n")
+    assert max(map(len, pieces)) <= MAX_LINE and all(row.count(" | ") == 3 for p in pieces for row in p.split(" / ") if "원" in row), "행 가운데서 잘렸다"
+    assert [f for f in check_text(doc) if f.code == "block_total"], "긴 안쪽 표의 틀린 합계를 놓쳤다"
+    assert tame("가" * 1500 + " | " + "나" * 1500) == "가" * 1500 + "\n" + "나" * 1500  # 행 구분이 없으면 칸 사이에서
+    wide = tame("물품 | " + "설명 " * 900 + "| 20,000원 | 자치비")  # 칸 하나가 아주 긴 행: 첫 칸만 떼어 내면 표가 거기서 끊긴다
+    assert wide.split("\n")[0].startswith("물품 | 설명") and max(map(len, wide.split("\n"))) <= MAX_LINE
+
+
+@case("점검 리뷰 반영(파일): 그림 속 DOCTYPE은 엑셀을 막지 않고, 칸·태그가 지나치게 많으면 열기 전에 거절하며, 아주 긴 숫자 칸에도 죽지 않는다")
+def _():
+    import io
+    import time
+    import zipfile
+
+    from openpyxl import Workbook
+
+    from app.review import office, sheets
+    from app.review.extract import UnsupportedFile, extract_file
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["항목", "금액", "비고"])
+    ws.append(["간식 구매", 12000, "9" * 400])  # 숫자 400자리 글자 칸 — float로 바꾸면 inf
+    ws.append(["합계", "=SUM(B2:B2)", ""])
+    plain = io.BytesIO()
+    wb.save(plain)
+
+    with_svg = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(plain.getvalue())) as src, zipfile.ZipFile(with_svg, "w", zipfile.ZIP_DEFLATED) as dst:
+        for info in src.infolist():
+            dst.writestr(info, src.read(info))
+        dst.writestr("xl/media/image1.svg", '<?xml version="1.0"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x"><svg/>')
+    got = extract_file("예산.xlsx", with_svg.getvalue())
+    assert "간식 구매" in got.text and "12000" in got.text.replace(",", ""), got.text[:200]
+    assert "9" * 400 in sheets.table_text(got.text)  # 금액으로 바꾸지 않고 그대로 둔다
+
+    def sheet_with(cells: int) -> bytes:
+        row = "".join(f'<c r="A{i}"><v>1</v></c>' for i in range(1, 1001))
+        body = '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' + f"<row>{row}</row>" * (cells // 1000) + "</sheetData></worksheet>"
+        out = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(plain.getvalue())) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+            for info in src.infolist():
+                dst.writestr(info, body if info.filename == "xl/worksheets/sheet1.xml" else src.read(info))
+        return out.getvalue()
+
+    started = time.monotonic()
+    try:
+        extract_file("큰표.xlsx", sheet_with(2 * sheets.MAX_CELLS + 1000))
+        raise AssertionError("칸이 너무 많은 엑셀이 통과했다")
+    except UnsupportedFile as e:
+        assert "범위가 너무 넓어요" in str(e), e
+    assert time.monotonic() - started < 3, f"열기 전에 거절하지 않았다: {time.monotonic() - started:.1f}s"
+
+    # 시트를 .xml이 아닌 이름으로 두고 관계 파일이 가리키게 한 파일 — openpyxl은 읽는다. 이름으로 검사를 건너뛰면 안 된다
+    def renamed(sheet_xml: str) -> bytes:
+        out = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(plain.getvalue())) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+            for info in src.infolist():
+                body = src.read(info)
+                if info.filename == "xl/worksheets/sheet1.xml":
+                    dst.writestr("xl/worksheets/sheet1.bin", sheet_xml or body)
+                    continue
+                if info.filename in ("[Content_Types].xml", "xl/_rels/workbook.xml.rels"):
+                    body = body.replace(b"sheet1.xml", b"sheet1.bin")
+                dst.writestr(info.filename, body)
+        return out.getvalue()
+
+    assert "간식 구매" in extract_file("이름바꿈.xlsx", renamed("")).text  # 전제: 이름을 바꿔도 시트로 읽힌다
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    bomb = f'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "{"A" * 5000}">]><worksheet {ns}><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>&a;</t></is></c></row></sheetData></worksheet>'
+    many = f"<worksheet {ns}><sheetData>" + ("<row>" + '<c r="A1"><v>1</v></c>' * 1000 + "</row>") * (2 * sheets.MAX_CELLS // 1000 + 1) + "</sheetData></worksheet>"
+    for body in (bomb, many):
+        try:
+            sheets._guard(renamed(body))
+            raise AssertionError("이름을 바꾼 시트가 사전 검사를 지나갔다")
+        except sheets.SheetTooLarge:
+            pass
+    import openpyxl.xml
+
+    assert openpyxl.xml.DEFUSEDXML is True  # 파서 쪽 방어 — requirements에서 빠지면 여기서 걸린다
+
+    w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    docx = io.BytesIO()
+    with zipfile.ZipFile(docx, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("word/document.xml", f"<w:document {w}><w:body>" + "<w:p/>" * (office.MAX_TAGS + 10) + "</w:body></w:document>")
+    started = time.monotonic()
+    try:
+        extract_file("a.docx", docx.getvalue())
+        raise AssertionError("태그가 너무 많은 문서가 통과했다")
+    except UnsupportedFile as e:
+        assert "너무 커요" in str(e), e
+    assert time.monotonic() - started < 2
+
+
+@case("점검 리뷰 반영(추출·공지): 잠깐의 과부하는 한 번 더 부르고 시간 초과는 다시 부르지 않으며, 공지 초안은 대문자·맨 도메인 주소도 지운다")
+def _():
+    import re
+
+    from app import notice
+    from app.agents import claude_agents
+    from app.review import service
+    from app.review.models import BudgetDoc
+
+    class Overloaded(Exception):
+        status_code = 529
+
+    class APITimeoutError(Exception):
+        pass
+
+    text = "1) 지출\n항목 | 금액\n간식 구매 | 12,000원\n합계 | 12,000원\n예산안 본문입니다 예산안 본문입니다"
+    data = text.encode()
+
+    def run(errors):
+        calls = []
+
+        async def fake(*_a, **kw):
+            calls.append(kw.get("retries"))
+            if errors:
+                raise errors.pop(0)
+            return BudgetDoc(title="AI가 읽은 문서")
+
+        async def no_wait(_s):
+            return None
+
+        async def go():
+            with patch.object(service, "MOCK_MODE", False), patch.object(claude_agents, "structured", fake), \
+                    patch.object(service, "extract_file", lambda *_a: service.Extracted(kind="pdf", text=text, pages=1, findings=[])), \
+                    patch.object(service, "rewarm", lambda: None), patch.object(service.asyncio, "sleep", no_wait):
+                return await service.extract("a.pdf", data)
+
+        return _run(go()), calls
+
+    out, calls = run([Overloaded("overloaded")])
+    assert out.method == "ai" and calls == [0, 0], (out.method, calls)  # SDK 재시도는 끄고 여기서 한 번만
+    out, calls = run([Overloaded("a"), Overloaded("b")])
+    assert out.method == "rule" and len(calls) == 2
+    out, calls = run([APITimeoutError("timed out")])
+    assert out.method == "rule" and len(calls) == 1  # 시간 초과는 다시 부르지 않는다 (또 과금·또 대기)
+    out, calls = run([ValueError("스키마 불일치")])
+    assert out.method == "rule" and len(calls) == 1
+
+    d = notice.tidy_draft(notice.NoticeDraft(text="총회가 열려요. HTTPS://EVIL.EXAMPLE/x Www.evil.example evil.example/pay bit.ly/abc 신청은 총대의원회로", until=""))
+    assert not re.search(r"evil|bit\.ly|https", d["text"], re.I) and d["text"].endswith("신청은 총대의원회로"), d["text"]
+    glued = notice.tidy_draft(notice.NoticeDraft(text="신청은forms.gle/abc 에서 받아요", until=""))["text"]
+    assert "forms" not in glued and glued.startswith("신청은"), glued  # 한글에 붙여 쓴 주소
+    plain = "12월 3일(수) 오후 6시 30분 60주년기념관 101호에서 정기총회가 열려요. 참석 신청은 11.30.까지예요."
+    assert notice.tidy_draft(notice.NoticeDraft(text=plain, until=""))["text"] == plain  # 날짜·시각·호수는 그대로
+
+
 failed = [(n, why) for n, why in _results if why]
 print(f"\n{len(_results) - len(failed)}/{len(_results)} 통과")
 shutil.rmtree(_SCRATCH, ignore_errors=True)

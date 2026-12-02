@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from app import pricing
 from app.config import CLAUDE_MODEL, MOCK_MODE
-from app.privacy import mask_text
+from app.privacy import brief, mask_text
 from app.rag import store
 from app.review import prompts
 from app.review.extract import Extracted, extract_file
@@ -99,32 +99,53 @@ def drop_unit_price_lines(doc: BudgetDoc) -> BudgetDoc:
     return doc
 
 
+_parse_slots = asyncio.Semaphore(2)  # 파일 읽기(CPU) 동시 실행 — LLM 자리와 따로 세어, 무거운 파일이 다른 도구의 LLM 자리를 잡지 않게
+
+
 async def extract(filename: str, data: bytes, usage: Usage | None = None) -> ExtractResult:
-    file = await asyncio.to_thread(extract_file, filename, data)
+    async with _parse_slots:
+        file = await asyncio.to_thread(extract_file, filename, data)
     usage = usage if usage is not None else Usage()
     masked = mask_text(file.text)
     if MOCK_MODE:
         return ExtractResult(file, heuristic_extract(filename, file.text), "rule", usage)
     from app.agents import claude_agents
 
+    from app.quota import llm_slots
+
     try:
-        doc = await asyncio.wait_for(
-            claude_agents.structured(
-                prompts.EXTRACT_SYSTEM,
-                prompts.EXTRACT_USER.format(filename=mask_text(filename), text=masked),
-                BudgetDoc,
-                on_usage=usage.add,
-                timeout=EXTRACT_TIMEOUT,
-                think=False,
-            ),
-            EXTRACT_DEADLINE,  # 재시도까지 합친 상한
-        )
+        async def call() -> BudgetDoc:
+            for attempt in (1, 2):
+                try:
+                    return await claude_agents.structured(
+                        prompts.EXTRACT_SYSTEM,
+                        prompts.EXTRACT_USER.format(filename=mask_text(filename), text=masked),
+                        BudgetDoc,
+                        on_usage=usage.add,
+                        timeout=EXTRACT_TIMEOUT,
+                        think=False,
+                        retries=0,  # 시간 초과 뒤 다시 부르면 같은 문서로 한 번 더 과금되고 상한에 걸려 버려진다
+                    )
+                except Exception as e:  # noqa: BLE001
+                    if attempt == 2 or not _transient(e):
+                        raise
+                    await asyncio.sleep(1)  # 잠깐의 과부하·연결 끊김은 한 번 더 (과금 전 실패). 전체 상한은 아래 그대로
+
+        async with llm_slots:
+            doc = await asyncio.wait_for(call(), EXTRACT_DEADLINE)
         return ExtractResult(file, drop_unit_price_lines(doc), "ai", usage)
     except Exception as e:  # noqa: BLE001 - 추출 실패는 규칙 기반으로 이어 간다
-        print(f"문서 검토 추출 실패, 규칙 기반으로 진행: {type(e).__name__}: {e}")
+        print(f"문서 검토 추출 실패, 규칙 기반으로 진행: {brief(e)}")
         if isinstance(e, TimeoutError) or "timeout" in type(e).__name__.lower():
             rewarm()  # 스키마가 식었을 가능성이 크다 — 다음 사람은 기다리지 않게
         return ExtractResult(file, heuristic_extract(filename, file.text), "rule", usage)
+
+
+def _transient(e: Exception) -> bool:
+    """바로 다시 부르면 될 만한 오류: 429·5xx·연결 끊김. 시간 초과는 아니다(스키마가 식었으면 또 기다린다)."""
+    if "timeout" in type(e).__name__.lower() or isinstance(e, TimeoutError):
+        return False
+    return getattr(e, "status_code", None) in (429, 500, 502, 503, 529) or type(e).__name__ == "APIConnectionError"
 
 
 _warming: asyncio.Task | None = None
@@ -170,7 +191,7 @@ async def warm_up() -> None:
     )
     for e in results:
         if isinstance(e, Exception):  # 예열 실패는 서비스에 영향이 없다
-            print(f"문서 검토 예열 실패, 건너뜀: {type(e).__name__}: {e}")
+            print(f"문서 검토 예열 실패, 건너뜀: {brief(e)}")
 
 
 def merge(findings: list[Finding]) -> list[Finding]:
@@ -318,8 +339,8 @@ async def notes(doc: BudgetDoc, text: str, already: list[Finding], usage: Usage 
     # 메모는 확인 표보다 먼저 시작해 계산 검사(합계·예비비 등) 결과를 받지 못한다 — 여기서 함께 돌려 같은 지적을 되풀이하지 않게.
     # 다만 그 결과는 모델에 알리기만 한다. 메모를 기계적으로 거르는 건 화면이 보낸 지적뿐 — 확정 전 추출값으로 낸 지적(잘못 읽은
     # 예비비 등)은 사용자가 표를 고치면 사라지는데, 그걸로 관련 메모까지 지우면 둘 다 안 보인다 (Fable 리뷰)
-    told = dict.fromkeys(f.title for f in [*already, *check_budget(doc)])
-    already_text = "\n".join(f"- {t}" for t in told) or "(없음)"
+    told = dict.fromkeys(f.title[:120] for f in [*already, *check_budget(doc)])
+    already_text = "\n".join(f"- {t}" for t in told)[:4000] or "(없음)"  # 화면이 보낸 값이라 길이를 묶는다
     result = await claude_agents.structured(
         prompts.NOTES_SYSTEM,
         prompts.NOTES_USER.format(regulations=regulations, already=already_text, text=mask_text(text)[:30_000]),

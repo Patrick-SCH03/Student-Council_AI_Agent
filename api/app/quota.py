@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager, contextmanager
 
 from fastapi import HTTPException
 
+from app.privacy import brief
 from app import db
 from app.review.service import Usage
 
@@ -57,7 +58,7 @@ async def metered(user: dict, route: str, limit: int, message: str, free: tuple[
             started = None
             raise
         except Exception as e:
-            error = f"{type(e).__name__}: {e}"
+            error = brief(e)
             raise
         finally:
             if started is not None:

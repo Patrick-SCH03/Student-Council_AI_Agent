@@ -14,7 +14,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from app.config import MOCK_MODE
-from app.privacy import mask_text
+from app.privacy import brief, mask_text
 
 LAW_MCP = "https://www.law.go.kr/lawmcp"
 TOOLS = (  # 질문 하나에 필요한 읽기 도구만
@@ -223,5 +223,5 @@ async def ask(req: AskIn, usage=None) -> AskOut:
         text, cites = apply_verification(answer, report)
         return AskOut(answer=text, citations=cites, verified=True)
     except Exception as e:  # noqa: BLE001 — 대조 실패는 답을 막지 않는다(링크만 붙이고 '대조 못 함'으로 표시)
-        print(f"법령 인용 대조 실패: {type(e).__name__}: {e}")
+        print(f"법령 인용 대조 실패: {brief(e)}")
         return AskOut(answer=answer, citations=unverified_citations(answer), verified=False)

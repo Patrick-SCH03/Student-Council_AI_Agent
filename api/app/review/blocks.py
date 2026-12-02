@@ -12,7 +12,7 @@
 import re
 from dataclasses import dataclass, field
 
-from app.privacy import mask_text
+from app.privacy import mask_text, tame
 from app.review.models import Finding
 from app.review.numbers import won
 
@@ -157,7 +157,7 @@ def _project_above(lines: list[str], i: int) -> str:
 
 
 def parse_blocks(text: str) -> list[Block]:
-    lines = text.splitlines()
+    lines = tame(text).splitlines()
     blocks: list[Block] = []
     current: Block | None = None
     for i, raw in enumerate(lines):

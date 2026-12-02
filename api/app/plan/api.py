@@ -12,6 +12,7 @@ POST /api/plan/suggest  개요 칸 하나(목적·주요 활동) AI 초안 (LLM 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
+from app.privacy import brief
 from app import contrib
 from app.auth import current_user, origin_guard
 from app.plan import service
@@ -67,5 +68,5 @@ async def suggest(body: SuggestIn, user: dict = Depends(current_user)) -> Sugges
     except HTTPException:
         raise  # 한도 초과 등은 그대로
     except Exception as e:  # noqa: BLE001 - 모델 오류·시간 초과는 지표에 남기고(metered) 다시 시도 안내
-        print(f"기획 AI 초안 실패: {type(e).__name__}: {e}")
+        print(f"기획 AI 초안 실패: {brief(e)}")
         raise HTTPException(status_code=503, detail="AI 초안을 만들지 못했어요. 잠시 뒤 다시 시도해 주세요.") from e

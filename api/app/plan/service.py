@@ -10,7 +10,7 @@ from app.config import MOCK_MODE
 from app.plan import prompts
 from app.plan.build import assemble, render_text, to_blocks, to_budget_doc, to_text
 from app.plan.models import DraftLine, DraftStep, PlanDraft, PlanEdit, PlanIn, PlanOut, SuggestIn, Suggestion
-from app.privacy import mask_obj, mask_text
+from app.privacy import brief, mask_obj, mask_text
 from app.review.models import BudgetDoc, Finding
 from app.review.rules import check_budget
 from app.review.service import Usage, merge
@@ -120,10 +120,10 @@ async def draft(req: PlanIn, usage: Usage | None = None) -> tuple[Result, Usage]
                 if plan2.over_cap < plan.over_cap:
                     plan = plan2
             except Exception as e:  # noqa: BLE001 - 재작성이 막혀도 첫 초안(상한 초과 표시)을 그대로 준다
-                print(f"기획 초안 재작성 실패, 첫 초안 유지: {type(e).__name__}: {e}")
+                print(f"기획 초안 재작성 실패, 첫 초안 유지: {brief(e)}")
         return _result(plan), usage
     except Exception as e:  # noqa: BLE001 - 초안 실패는 규칙 기반 뼈대로 이어 간다
-        print(f"기획 초안 실패, 규칙 기반으로 진행: {type(e).__name__}: {e}")
+        print(f"기획 초안 실패, 규칙 기반으로 진행: {brief(e)}")
         return _result(assemble(req, rule_draft(req), "rule")), usage
 
 

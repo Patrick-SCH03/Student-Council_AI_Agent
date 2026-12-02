@@ -9,6 +9,7 @@ import io
 import operator
 import re
 
+import defusedxml  # noqa: F401 — 이게 깔려 있어야 openpyxl이 DTD·엔티티가 든 XML을 거절한다. 없으면 기동하지 않게 여기서 불러 둔다
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter, range_boundaries
 
@@ -17,10 +18,69 @@ from app.review.numbers import won
 
 MAX_CELLS = 200_000  # 시트 범위(행×열) 합 상한 — 빈 칸도 순회 비용이 든다
 MAX_UNZIPPED = 60 * 1024 * 1024  # 압축을 푼 크기 상한 (압축 폭탄 방지)
+MAX_VISIT = 2_000_000  # 수식 다시 계산이 훑는 칸 수 상한 — 10만 칸을 더하는 SUM 10만 개(10¹⁰칸)를 막는다
 
 
 class SheetTooLarge(ValueError):
     """사용자에게 그대로 보여 줄 수 있는 문구."""
+
+
+_TOO_WIDE = "표 범위가 너무 넓어요. 쓰지 않는 행·열을 지우거나 필요한 시트만 남겨 올려 주세요."
+
+
+class _OverBudget(Exception):
+    """수식 다시 계산이 칸 예산을 넘었다 — 거기서 멈추고 그때까지의 결과만 쓴다."""
+
+
+_DTD = tuple(tok.encode(enc) for tok in ("<!DOCTYPE", "<!ENTITY") for enc in ("utf-8", "utf-16-le", "utf-16-be"))
+
+
+_CHUNK = 1 << 20
+# 그림 폴더의 그림 파일만 DTD 검사에서 뺀다(일러스트레이터가 저장한 SVG에 <!DOCTYPE svg>가 있다).
+# 이름으로 '읽는 항목'을 가릴 수는 없다 — openpyxl은 관계 파일이 가리키면 sheet1.bin도 시트로 읽는다(재검토 12-02:
+# 5.6KB 파일이 50MB로 불어 71초·414MB). 그래서 나머지는 전부 검사하고, 그림으로 위장한 항목은 파서(defusedxml)가 막는다.
+_MEDIA = re.compile(r"^(?:xl|word|ppt)/media/[^/]+\.(?:svg|png|jpe?g|gif|bmp|emf|wmf|tiff?)$", re.I)
+_CELL_TAG = re.compile(rb"<(?:\w+:)?c[\s>/]")  # 시트의 칸(<c …>, <x:c …>). 계산 순서표(calcChain)의 <c>도 같이 세어진다
+
+
+def iter_parts(zf, infos, budget: int, too_big: Exception, bad: Exception):
+    """압축 항목을 '실제로 푼 크기'로 확인하며 하나씩 내준다. 선언 크기(file_size)와 다르면 받지 않는다.
+
+    zipfile은 항목을 선언 크기에서 잘라 돌려주므로, 크기와 CRC를 함께 속이면 '1KB'로 읽히고 통과한다. 그 뒤
+    openpyxl의 zf.read()는 상한 없이 풀어 31만 바이트 파일이 601MB를 썼다(보안 점검 2026-12-02 실측).
+    그래서 선언 크기를 지운 사본으로 열어 1MB씩 직접 풀고, 선언보다 한 바이트라도 더 나오면 거기서 멈춘다 —
+    통과한 파일은 선언 크기 = 실제 크기라, 뒤에서 어떤 라이브러리가 읽어도 합이 budget을 넘지 않는다.
+    DTD(<!DOCTYPE·<!ENTITY)가 든 XML도 받지 않는다: 오피스 문서에는 쓰이지 않고, 엔티티 확장으로 메모리를 부풀린다.
+    """
+    import copy
+    import zipfile
+
+    infos = list(infos)
+    if sum(i.file_size for i in infos) > budget:
+        raise too_big
+    for info in infos:
+        # bzip2·lzma는 zipfile이 한 번에 상한 없이 푼다. 오피스 문서는 저장·deflate만 쓴다
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise bad
+        probe = copy.copy(info)
+        probe.file_size = budget + _CHUNK  # 선언 크기에서 자르지 않게 (CRC는 실제로 푼 전체로 검사된다)
+        chunks, size = [], 0
+        with zf.open(probe) as f:
+            while chunk := f.read(_CHUNK):
+                size += len(chunk)
+                if size > info.file_size:
+                    raise bad
+                chunks.append(chunk)
+        if size != info.file_size:
+            raise bad
+        body = b"".join(chunks)
+        if not _MEDIA.match(info.filename) and any(tok in body for tok in _DTD):
+            raise bad
+        yield info, body
+
+
+def read_parts(zf, infos, budget: int, too_big: Exception, bad: Exception) -> list[bytes]:
+    return [body for _, body in iter_parts(zf, infos, budget, too_big, bad)]
 
 
 def _guard(data: bytes) -> None:
@@ -32,16 +92,24 @@ def _guard(data: bytes) -> None:
 
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
-            if sum(i.file_size for i in z.infolist()) > MAX_UNZIPPED:
-                raise SheetTooLarge("엑셀 파일이 너무 커요. 예산·정산 시트만 남겨 다시 올려 주세요.")
+            cells = 0
+            for info, body in iter_parts(z, z.infolist(), MAX_UNZIPPED, SheetTooLarge("엑셀 파일이 너무 커요. 예산·정산 시트만 남겨 다시 올려 주세요."),
+                                         SheetTooLarge("엑셀 파일을 열지 못했어요.")):
+                # 범위 검사(_check_extent)는 openpyxl이 칸을 다 만든 뒤에야 돈다(100만 칸 18초·333MB 실측, 리뷰 12-02).
+                # 열기 전에 칸 태그를 센다. calcChain이 수식 칸을 한 번 더 세므로 상한의 두 배까지 둔다 — 넘으면 어차피 범위 초과다.
+                # 이름은 가리지 않는다 (시트는 .xml이 아닌 이름으로도 읽힌다)
+                cells += sum(1 for _ in _CELL_TAG.finditer(body))
+                if cells > 2 * MAX_CELLS:
+                    raise SheetTooLarge(_TOO_WIDE)
     except zipfile.BadZipFile as e:
         raise SheetTooLarge("엑셀 파일을 열지 못했어요.") from e
 
 
 # 칸·행의 서식 번호(s="N"). 없는 번호를 가리키면 openpyxl이 IndexError를 낸다
 # 속성 앞 공백은 한 칸만 맞춘다: '\s+'로 두면 공백을 잔뜩 채운 태그에서 게으른 [^>]*?와 맞물려 제곱 시간(ReDoS)이 된다(보안 점검)
-_STYLE_ATTR = re.compile(rb'(<(?:\w+:)?(?:c|row)\b[^>]*?)\ss="\d+"')  # <x:c …>처럼 접두어가 붙기도 한다
-_COL_STYLE = re.compile(rb'(<(?:\w+:)?col\b[^>]*?)\sstyle="\d+"')  # 열 너비 정의의 서식 번호
+# 태그 안에서만 찾는다([^<>]): [^>]만 두면 '>' 없이 '<c '만 반복한 항목에서 시작점마다 끝까지 훑는다(4만 번 23초 실측, 보안 점검 12-02)
+_STYLE_ATTR = re.compile(rb'(<(?:\w+:)?(?:c|row)\b[^<>]*?)\ss="\d+"')  # <x:c …>처럼 접두어가 붙기도 한다
+_COL_STYLE = re.compile(rb'(<(?:\w+:)?col\b[^<>]*?)\sstyle="\d+"')  # 열 너비 정의의 서식 번호
 # 서식 표가 비었거나 깨졌을 때 갈아 끼울 최소 서식 (값 읽기에는 서식이 필요 없다)
 _MIN_STYLES = (
     b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -85,7 +153,7 @@ def _open(data: bytes, data_only: bool):
 def _check_extent(wb) -> None:
     cells = sum(ws.max_row * ws.max_column for ws in wb.worksheets)
     if cells > MAX_CELLS:
-        raise SheetTooLarge("표 범위가 너무 넓어요. 쓰지 않는 행·열을 지우거나 필요한 시트만 남겨 올려 주세요.")
+        raise SheetTooLarge(_TOO_WIDE)
 _SHEET = r"(?:'(?P<sheet>[^']+)'|(?P<bare>[^\s!'(),+\-*/=]+))!"
 _REF = re.compile(rf"(?:{_SHEET})?\$?(?P<col>[A-Z]{{1,3}})\$?(?P<row>\d+)")
 _SUM = re.compile(r"SUM\(([^()]*)\)", re.I)
@@ -130,6 +198,7 @@ def _safe_eval(expr: str) -> float | None:
 class _Book:
     def __init__(self, data: bytes):
         _guard(data)
+        self.visited = 0  # 수식 다시 계산이 훑은 칸 수 (MAX_VISIT)
         self.formulas = _open(data, data_only=False)
         _check_extent(self.formulas)
         self.values = _open(data, data_only=True)
@@ -158,6 +227,9 @@ def _range_sum(book: _Book, sheet: str, ref: str) -> tuple[float, list[int]]:
     ws = book.values[target]
     # '=SUM(A1:XFD1048576)'처럼 시트보다 넓은 범위는 실제로 값이 있는 범위까지만 본다 (빈 칸 순회 방지)
     max_row, max_col = min(max_row, ws.max_row), min(max_col, ws.max_column)
+    book.visited += max(0, max_row - min_row + 1) * max(0, max_col - min_col + 1)
+    if book.visited > MAX_VISIT:
+        raise _OverBudget
     total = 0.0
     for row in ws.iter_rows(min_row=min_row, max_row=max_row, min_col=min_col, max_col=max_col, values_only=True):
         # 엑셀 SUM처럼 숫자 칸만 더한다 — '2,28' 같은 글자 칸(영수증번호 목록)은 건너뛴다
@@ -225,7 +297,12 @@ def check_workbook(data: bytes) -> list[Finding]:
                 continue
             if not (isinstance(formula, str) and formula.startswith("=")):
                 continue
-            value, ranges = _recalculate(book, ws.title, formula)
+            try:
+                value, ranges = _recalculate(book, ws.title, formula)
+            except _OverBudget:
+                found.append(Finding(code="sheet_partial", level="확인 필요", title="수식이 많아 일부만 다시 계산했어요",
+                                     detail="여기부터는 합계를 다시 계산하지 못했어요. 엑셀에서 직접 확인해 주세요.", where=where))
+                return found
             for cols, first_row in ranges:
                 if len(cols) < 2:
                     continue
@@ -328,7 +405,8 @@ _CELL = re.compile(r"\b[A-Z]{1,3}\d+=")
 def _sheet_line(line: str) -> str:
     """엑셀 텍스트 줄('A6=항목 | B6=금액')을 표 줄('항목 금액')로. 숫자만 든 칸은 금액으로 본다."""
     cells = [c.strip(" |") for c in _CELL.split(line) if c.strip(" |")]
-    return " ".join(f"{int(float(c)):,}원" if re.fullmatch(r"\d{3,}(?:\.0)?", c) else c for c in cells)
+    # 15자리까지만 금액으로 본다 — 숫자 400자리 칸은 float가 inf가 되어 OverflowError로 500이 났다(리뷰 12-02)
+    return " ".join(f"{int(c.split('.')[0]):,}원" if re.fullmatch(r"\d{3,15}(?:\.0)?", c) else c for c in cells)
 
 
 def table_text(text: str) -> str:

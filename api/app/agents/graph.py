@@ -28,7 +28,7 @@ from app.agents.schemas import (
     RouteDecision,
 )
 from app.config import MOCK_MODE
-from app.privacy import find_private_name, mask_text
+from app.privacy import brief, find_private_name, mask_text
 from app.rag import citation_graph, store
 
 # 코퍼스가 커지면서 상위 5개로는 규정 조항이 감사보고서에 밀려나므로,
@@ -76,11 +76,15 @@ def _report_fallback(stage: str) -> None:
 # 감사보고서 곳곳(명단·의결 의견·서명)의 실명이 근거 패널에 노출된다 — 평가셋
 # forbid_names 검사에 걸려 되돌렸다. 질의당 1~3원 절감과 바꿀 수 있는 위험이 아니다.
 def _format_hits(hits: list[dict]) -> str:
-    """검색 결과를 문서 태그로 감싼다 — Claude는 긴 근거를 XML 태그로 구분할 때 출처를 덜 섞는다."""
+    """검색 결과를 문서 태그로 감싼다 — Claude는 긴 근거를 XML 태그로 구분할 때 출처를 덜 섞는다.
+
+    근거 본문은 등록 실명·전화·계좌·이메일을 가린 뒤 넣는다: 모델이 실명을 아예 보지 못하면 질문에 숨긴 지시로도
+    끌어낼 수 없다. 출력 마스킹만으로는 '홍-길-동' 같은 변형 표기를 막지 못한다(보안 점검 2026-12-02).
+    """
     if not hits:
         return "<documents>(검색된 문서가 없습니다. 문서가 색인되어 있는지 확인이 필요합니다.)</documents>"
     body = "\n".join(
-        f"<document index=\"{i}\">\n<source>{h['source_file']}</source>\n<content>\n{h['text']}\n</content>\n</document>"
+        f"<document index=\"{i}\">\n<source>{h['source_file']}</source>\n<content>\n{mask_text(h['text'])}\n</content>\n</document>"
         for i, h in enumerate(hits, 1)
     )
     return f"<documents>\n{body}\n</documents>"
@@ -157,7 +161,7 @@ async def route_node(state: AgentState) -> AgentState:
     except Exception as e:  # noqa: BLE001 - 라우터 실패가 전체 응답을 막지 않도록
         # 분류가 안 되면 규정 경로로 보낸다. 규정 질문을 잘라내는 것보다
         # 범위 밖 질문에 한 번 성실히 답하는 쪽이 덜 해롭다.
-        print(f"라우터 호출 실패, regulation 경로로 폴백: {type(e).__name__}: {mask_text(str(e))[:200]}")
+        print(f"라우터 호출 실패, regulation 경로로 폴백: {brief(e)}")
         _report_fallback("router_failed")
         return {
             "route": "regulation",
@@ -191,7 +195,7 @@ async def retrieve_node(state: AgentState) -> AgentState:
     except Exception as e:  # noqa: BLE001 - 임베딩 장애에도 키워드 검색으로 답한다
         # 2026-10-24 임베딩 API가 막히자 답변까지 전부 실패했다. 키워드(BM25)만으로도
         # 조항 번호·용어가 맞는 근거는 찾으므로, 응답을 멈추기보다 낮춰서 이어간다.
-        print(f"질의 임베딩 실패, 키워드 검색만으로 진행: {type(e).__name__}: {mask_text(str(e))[:200]}")
+        print(f"질의 임베딩 실패, 키워드 검색만으로 진행: {brief(e)}")
         _report_fallback("retrieve")
         query_vec, keyword_only = None, True
     reg_hits, audit_brief, audit_full = await asyncio.gather(
@@ -222,7 +226,7 @@ async def retrieve_node(state: AgentState) -> AgentState:
         try:
             expanded = await asyncio.to_thread(citation_graph.expand, reg_hits + audit_full)
         except Exception as e:  # noqa: BLE001 - 판례 확장은 보강일 뿐, 실패해도 기본 검색으로 답한다
-            print(f"인용 그래프 확장 실패, 확장 없이 진행: {type(e).__name__}: {e}")
+            print(f"인용 그래프 확장 실패, 확장 없이 진행: {brief(e)}")
             expanded = []
         for extra in expanded[len(reg_hits) + len(audit_full):]:
             (reg_hits if extra.get("doc_type") == "regulation" else audit_full).append(extra)
@@ -334,7 +338,7 @@ async def coordinator_node(state: AgentState) -> AgentState:
     except claude_agents.StreamStarted as e:
         # 이미 화면에 나간 글을 지우고 다시 쓸 수는 없다. 받은 데까지에 안내를 붙여 끝내고,
         # 두 분석·근거·위험도는 그대로 결과로 보낸다 (요청 전체를 오류로 버리지 않는다).
-        print(f"Claude 종합 조정이 중간에 끊김: {e}")
+        print(f"Claude 종합 조정이 중간에 끊김: {brief(e)}")
         # 후속 질문 블록 도중에 끊기면 닫는 태그가 없어 화면이 안내문까지 잘라 버린다 — 블록 앞에서 자른다
         body = e.partial.split("<followups>")[0].rstrip()
         return {"final_markdown": body + PARTIAL_ANSWER_NOTICE, "partial": True}

@@ -79,6 +79,7 @@ async def structured(
     on_usage: Callable[[dict], None] | None = None,
     timeout: float | None = None,
     think: bool = True,
+    retries: int = 1,
 ) -> T:
     """질문 분류·규정 검토·감사 분석·문서 검토: 스키마로 검증된 구조화 출력.
 
@@ -89,7 +90,7 @@ async def structured(
     user: 글이면 그대로, 이미지·PDF를 함께 넣을 땐 내용 블록 목록.
     """
     write = on_usage or _writer()
-    client = _get_client() if timeout is None else _get_client().with_options(timeout=timeout, max_retries=1)
+    client = _get_client() if timeout is None else _get_client().with_options(timeout=timeout, max_retries=retries)
     response = await client.messages.parse(
         model=CLAUDE_MODEL,
         max_tokens=max_tokens,

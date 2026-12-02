@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app import db, events, notice
 from app.config import APP_VERSION, CLAUDE_MODEL, DEFAULT_LIMITS, EMBEDDING_MODEL, OCR_CACHE_DIR
-from app.privacy import PRIVATE_NAMES
+from app.privacy import PRIVATE_NAMES, brief
 from app.rag import citation_graph, store
 from app.security import admin_only
 
@@ -39,7 +39,7 @@ def after_index_change() -> None:
     try:
         citation_graph.get_graph(rebuild=True)
     except Exception as e:  # noqa: BLE001 - 파생물 실패가 끝난 문서 변경을 되돌리지 않도록
-        print(f"인용 그래프 재생성 실패, 다음 조회 때 다시 만든다: {type(e).__name__}: {e}")
+        print(f"인용 그래프 재생성 실패, 다음 조회 때 다시 만든다: {brief(e)}")
         citation_graph.invalidate()
 
 
@@ -314,7 +314,7 @@ async def draft_notice(request: Request):
         error = str(e)
         raise HTTPException(422, str(e)) from e
     except Exception as e:  # noqa: BLE001
-        error = f"{type(e).__name__}: {e}"
+        error = brief(e)
         raise HTTPException(503, "공고문을 읽지 못했어요. 잠시 뒤 다시 시도해 주세요.") from e
     except BaseException:  # 클라이언트가 끊으면(CancelledError) 성공으로 남기지 않는다
         error = "cancelled"

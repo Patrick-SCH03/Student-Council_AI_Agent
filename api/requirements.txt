@@ -18,6 +18,8 @@ chromadb>=1.0
 pypdf>=6.21.4
 # 문서 검토: 정산서·예산 산출표(XLSX)의 수식과 캐시값을 함께 읽어 재계산 검사
 openpyxl>=3.1
+# 문서 검토: openpyxl·오피스 XML 파서가 DTD·엔티티 확장(XML 폭탄)을 거절하게 한다 — 깔려 있으면 openpyxl이 알아서 쓴다
+defusedxml>=0.7.1
 # 문서 검토: 한글(HWP 5.0) 파일은 OLE 복합 문서라 이 라이브러리로 본문 구역만 꺼낸다 (HWPX·DOCX는 표준 라이브러리)
 olefile>=0.47
 networkx>=3.0

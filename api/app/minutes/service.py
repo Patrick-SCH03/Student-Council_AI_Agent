@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.config import MOCK_MODE
 from app.notice import today_kst
-from app.privacy import mask_obj, mask_text
+from app.privacy import brief, mask_obj, mask_text
 from app.review.service import Usage
 
 MAX_CHARS = 20_000
@@ -126,6 +126,6 @@ async def organize(text: str, held_on: date | None, usage: Usage | None = None) 
         )
         return clean(out, held_on), "ai", usage
     except Exception as e:  # noqa: BLE001 - 정리 실패는 규칙 기반으로 이어 간다
-        print(f"회의록 정리 실패, 규칙 기반으로 진행: {type(e).__name__}: {e}")
+        print(f"회의록 정리 실패, 규칙 기반으로 진행: {brief(e)}")
         return clean(rule_minutes(masked, held_on), held_on), "rule", usage
 
