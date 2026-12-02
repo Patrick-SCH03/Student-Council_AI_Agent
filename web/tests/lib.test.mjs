@@ -106,18 +106,15 @@ test("answerLabel: 행위 질문·옛 답변은 위험도, 규정 안내·기록
   assert.equal(questionTypeLabel({ question_type: "기록 조회" }, "낮음"), "감사 기록 조회");
 });
 
-import { MAX_CONTENT_FILES, QUESTIONS, contentTargets, matchSubmissions, nameWarnings, riskyQuestions } from "../src/lib/audit.ts";
+import { MAX_CONTENT_FILES, contentTargets, matchSubmissions, nameWarnings } from "../src/lib/audit.ts";
 import { consentText } from "../src/lib/checklists.ts";
 import { fileProblem, parseWon, reportText } from "../src/lib/review-model.ts";
 
-test("감사 자가진단: 제출자료 13종을 파일 이름으로 찾고, 위험한 답만 고른다", () => {
+test("감사자료 점검: 제출자료 13종을 파일 이름으로 찾는다", () => {
   const names = "0. 기구표.pdf\n1. 사업계획서.pdf\n2. 사업평가서.pdf\n3. 정산서.xlsx\n4. 회의록 모음.pdf\n5. 영수증철.pdf\n6. 금전출납부.xlsx\n7. 통장 사본.pdf\n8. 대관 계약서.pdf\n9. 공약평가서.pdf\n10. 간행물.pdf\n11. 발송공문철.pdf\n12. 수령공문철.pdf\n13. 기타.zip\n".split("\n").filter(Boolean);
   const matched = matchSubmissions(names);
   for (const [id, hits] of Object.entries(matched)) assert.ok(hits.length > 0, `${id} 못 찾음`);
   assert.deepEqual(matchSubmissions(["사업계획서.pdf"]).settle, []);
-  const risky = riskyQuestions({ appoint: "no", "personal-card": "no", "own-money": "yes", deadline: "na" });
-  assert.deepEqual(risky.map((q) => q.id).sort(), ["appoint", "own-money"]);
-  assert.equal(new Set(QUESTIONS.map((q) => q.id)).size, QUESTIONS.length, "질문 id 중복");
 });
 
 test("파일 이름 위생: 비속어·비밀번호·전화·학번·계좌는 잡고, 날짜·일반 이름은 지나간다", () => {
@@ -263,7 +260,7 @@ test("회의록 정리: 담당·기한 빈칸을 알리고, 개인정보·주류
   ];
   const checks = minutesChecks({ ...base, todos }).map((c) => c.text);
   assert.deepEqual(checks, ["담당이 정해지지 않은 할 일이 1건 있어요.", "기한이 없는 할 일이 1건 있어요."]);
-  assert.equal(minutesChecks({ ...base, todos: [todos[1]] })[0].ok, true);
+  assert.deepEqual(minutesChecks({ ...base, todos: [todos[1]] }), []); // 문제가 없으면 아무 줄도 띄우지 않는다
   assert.equal(todoTopic(todos[0]), "privacy");
   assert.equal(topicFor("뒤풀이 맥주 예산"), "liquor");
   assert.equal(topicFor("기술 세미나 준비"), null);
@@ -429,6 +426,22 @@ test("파일 이름: 쓸 수 없는 글자를 빼고 한국 날짜를 붙인다"
   const { fileName } = await import("../src/lib/office/download.ts");
   assert.equal(fileName('공문 "자료/제출"?', "docx", new Date("2026-11-28T00:30:00Z")), "공문 자료 제출_2026-11-28.docx");
   assert.equal(fileName("   ", "xlsx", new Date("2026-11-28T00:30:00Z")), "문서_2026-11-28.xlsx");
+  // 문서가 가진 날짜(회의일·효력 발생일)가 있으면 오늘 대신 그 날짜를 붙인다
+  assert.equal(fileName("회의록", "docx", new Date("2026-12-02T00:00:00Z"), "2026-11-30"), "회의록_2026-11-30.docx");
+  assert.equal(fileName("회의록", "docx", new Date("2026-12-02T00:00:00Z"), "어제"), "회의록_2026-12-02.docx");
+  assert.equal(fileName("경위서", "docx", new Date("2026-12-02T00:00:00Z"), "2026. 3. 7."), "경위서_2026-03-07.docx");
+  assert.equal(fileName("경위서", "docx", new Date("2026-12-02T00:00:00Z"), "2026-13-45"), "경위서_2026-12-02.docx"); // 없는 날짜
+});
+
+test("파일 이름: '기구 주제 문서종류' 순서, 길어도 문서 종류는 남긴다", async () => {
+  const { docName } = await import("../src/lib/office/download.ts");
+  assert.equal(docName("지급 확인서", "체육대회  심판 수당", "컴퓨터공학과 학생회"), "컴퓨터공학과 학생회 체육대회 심판 수당 지급 확인서");
+  assert.equal(docName("사령 공고", "", ""), "사령 공고");
+  assert.equal(docName("", "2학기 자료 제출 요청", "[컴공-12]"), "[컴공-12] 2학기 자료 제출 요청");
+  const long = docName("예산 변경 사유서", "가".repeat(80), "소프트웨어융합대학 학생회");
+  assert.ok(long.endsWith("예산 변경 사유서") && long.startsWith("소프트웨어융합대학 학생회") && [...long].length <= 60, long);
+  const tiny = docName("예산 변경 사유서", "나".repeat(80), "다".repeat(50));
+  assert.ok(tiny.endsWith("예산 변경 사유서") && [...tiny].length <= 60, tiny);
 });
 
 test("파일럿 반영: 공문 기관명은 직책에서 바르게, 검증 오류는 한국어, 예산 변경 사유서에 -0원·음수 예비비가 없다", async () => {
@@ -498,7 +511,7 @@ test("사령 공고: 동의가 필요한 직책을 임명하면 근거 조항으
   const { appointChecks } = await import("../src/lib/writer.ts");
   const texts = (rows) => appointChecks({ org: "", date: "2026-03-02", head: "", rows }).map((c) => c.text).join("\n");
   const one = (kind, role) => texts([{ kind, role, name: "김인하" }]);
-  assert.match(one("임명", "총무국장"), /사전 동의가 필요한 직책: 총학생회 수석집행국장/);
+  assert.doesNotMatch(one("임명", "총무국장"), /사전 동의가 필요한 직책/); // 목록 안내는 뺐다(2026-12-02)
   assert.match(one("임명", "학생복지위원장"), /학생복지위원장은 대의원총회의 동의를 얻어 임명할 수 있어요\(총학생회 조직 구성에 관한 세칙 제17조 제1항\)/);
   assert.match(one("임명", "2학년 과대"), /학년별 과대표는 단과대학 대의원회의 동의를 받아/);
   assert.match(one("임명", "수석집행국장"), /중앙학생회칙 제57조 제2항/);
@@ -570,6 +583,9 @@ test("작성자 정보: 계정별로 기구·대수를 기억하고, 빈 값으�
   rememberProfile("a@inha.edu", { org: "", term: "" }, store);
   assert.deepEqual(loadProfile("a@inha.edu", store), { org: "컴퓨터공학과 학생회", term: "제43대" });
   assert.equal(loadProfile("b@inha.edu", store), null); // 다른 계정엔 보이지 않는다
+  const { setProfileOrg } = await import("../src/lib/profile.ts");
+  setProfileOrg("a@inha.edu", "", store); // 직접 비우면 비워지고 대수는 남는다
+  assert.deepEqual(loadProfile("a@inha.edu", store), { org: "", term: "제43대" });
   map.set("profile:c@inha.edu", "{broken");
   assert.equal(loadProfile("c@inha.edu", store), null);
 });
