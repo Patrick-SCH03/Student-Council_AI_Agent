@@ -148,10 +148,10 @@ export default function Report({
       <FindingSections findings={findings} notes={notes} notesState={notesState} />
 
       <div className="mt-7 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-5">
-        <p className="text-[12px] text-slate-500">AI 점검은 참고용이에요. 인준·감사 판단을 대신하지 않아요.</p>
+        <p className="text-[12px] text-slate-500">AI 점검은 참고용이에요.</p>
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={onEdit} className={`${BTN_MD} ${BTN_SECONDARY}`}>
-            표 고치기
+            읽어 온 표 고치기
           </button>
           <SaveButton key={`${all.length}-${notesState}`} kind="review" title={title} text={reportText(title, all)} disabled={notesState === "loading"} />
           <button type="button" onClick={copy} className={`${BTN_MD} ${BTN_SECONDARY}`}>

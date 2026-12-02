@@ -27,7 +27,6 @@ export function minutesChecks(m: Minutes): { ok: boolean; text: string }[] {
   const noDue = m.todos.filter((t) => !t.due).length;
   if (noOwner) out.push({ ok: false, text: `담당이 정해지지 않은 할 일이 ${noOwner}건 있어요.` });
   if (noDue) out.push({ ok: false, text: `기한이 없는 할 일이 ${noDue}건 있어요.` });
-  if (!out.length) out.push({ ok: true, text: m.todos.length ? "일시·담당·기한이 모두 적혀 있어요." : "일시가 적혀 있어요. 정리된 할 일은 없어요." });
   return out;
 }
 

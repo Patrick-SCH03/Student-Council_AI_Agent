@@ -18,6 +18,17 @@ export function loadProfile(owner: string, store: Store | null = browserStore())
   }
 }
 
+/** 기구 이름을 적은 그대로 맞춘다(비우면 비운다) — 사용자가 '우리 기구' 칸을 직접 고쳤을 때 */
+export function setProfileOrg(owner: string, org: string, store: Store | null = browserStore()): void {
+  if (!store) return;
+  const prev = loadProfile(owner, store) ?? { org: "", term: "" };
+  try {
+    store.setItem(keyFor(owner), JSON.stringify({ ...prev, org: org.trim() }));
+  } catch {
+    // 용량 초과 등은 무시
+  }
+}
+
 /** 빈 값은 덮어쓰지 않는다 — 이번에 대수를 안 적었다고 지난번 값을 지우지 않게 */
 export function rememberProfile(owner: string, next: Partial<Profile>, store: Store | null = browserStore()): void {
   if (!store) return;

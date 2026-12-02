@@ -44,8 +44,8 @@ MAX_QUERY_LENGTH = 1000
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
-    # 문서 검토 스키마 예열 — 기동(헬스체크)을 막지 않게 뒤에서 돈다
-    warm = asyncio.create_task(review_service.warm_up())
+    # 문서 검토 스키마 예열(기동 때 + 6시간마다) — 기동(헬스체크)을 막지 않게 뒤에서 돈다
+    warm = asyncio.create_task(review_service.keep_warm())
     yield
     warm.cancel()
 

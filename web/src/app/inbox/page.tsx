@@ -62,7 +62,7 @@ export default function InboxPage() {
     <div className={PAGE}>
       <PageHeader
         title="내 작업함"
-        desc={`저장한 초안과 결과를 이 브라우저에만 ${KEEP_DAYS}일 남겨요. 공용 컴퓨터에서는 다 쓰고 지워 주세요.`}
+        desc={`이 브라우저에만 ${KEEP_DAYS}일 보관해요. 공용 컴퓨터에서는 쓰고 나서 지워 주세요.`}
       />
       <div className="mt-6">
         {user === undefined && <div className="h-32 animate-pulse rounded-3xl bg-slate-100 motion-reduce:animate-none" />}

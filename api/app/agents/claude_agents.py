@@ -78,8 +78,11 @@ async def structured(
     max_tokens: int = 16000,
     on_usage: Callable[[dict], None] | None = None,
     timeout: float | None = None,
+    think: bool = True,
 ) -> T:
     """질문 분류·규정 검토·감사 분석·문서 검토: 스키마로 검증된 구조화 출력.
+
+    think=False: 생각 없이 바로 쓴다 — 표를 옮겨 적는 일처럼 추론이 필요 없는 호출용(출력 토큰·시간이 크게 준다).
 
     on_usage: 그래프 밖(문서 검토)에서 사용량을 받을 자리. 없으면 LangGraph custom 스트림으로 흘린다.
     timeout: 이 호출만 다른 타임아웃(초). 긴 문서 추출은 질문 단계보다 오래 걸린다.
@@ -94,6 +97,8 @@ async def structured(
         messages=[{"role": "user", "content": user}],
         output_config={"effort": CLAUDE_EFFORT},
         output_format=schema,
+        # 생각 끄기는 effort high 이하에서만 받는다(xhigh·max는 400) — 그때는 그대로 둔다
+        **({"thinking": {"type": "disabled"}} if not think and CLAUDE_EFFORT in ("low", "medium", "high") else {}),
     )
     _report_usage(write, response.usage)
     if response.stop_reason == "refusal":

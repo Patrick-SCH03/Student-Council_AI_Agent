@@ -1,7 +1,8 @@
 "use client";
 
-// 문서 검토: 올리기 → 읽어 온 표 확인 → 점검 결과.
-// 규정 메모(LLM, 수 초)는 표를 읽자마자 미리 요청해 두어, 사용자가 표를 확인하는 동안 준비된다.
+// 문서 검토: 올리기 → 점검 결과. 읽어 온 표는 결과에서 '읽어 온 표 고치기'로 열어 고친다.
+// 표를 못 읽었거나(규칙 기반 대체·빈 표) 점검이 실패하면 확인 화면을 먼저 보여 준다. (2026-12-02: 확인 단계를 매번 거치던 것을 줄였다)
+// 규정 메모(LLM, 수 초)는 표를 읽자마자 따로 요청해, 계산 결과를 먼저 보여 주고 뒤에 붙인다.
 
 import { useEffect, useRef, useState } from "react";
 
@@ -52,12 +53,22 @@ export default function ReviewPage() {
       if (run !== runRef.current) return;
       setExtracted(out);
       setDoc(out.doc);
-      setStep({ name: "confirm" });
       setNotes({ state: "loading", notes: [] });
       fetchNotes(out.doc, out.text, out.source).then(
         (n) => run === runRef.current && setNotes({ state: "done", notes: n }),
         () => run === runRef.current && setNotes({ state: "error", notes: [] }),
       );
+      // AI가 표를 읽어 왔으면 바로 점검한다 — 사용자가 버튼을 한 번 더 누르지 않게
+      if (out.method === "ai" && (out.doc.income.length || out.doc.expense.length)) {
+        try {
+          const findings = await checkDoc(out.doc, out.source); // contribution_id 없음: 확인·수정한 값만 confirm()이 붙인다
+          if (run === runRef.current) setStep({ name: "result", findings });
+          return;
+        } catch {
+          // 점검이 실패하면 확인 화면에서 다시 누르게 한다
+        }
+      }
+      if (run === runRef.current) setStep({ name: "confirm" });
     } catch (e) {
       if (run !== runRef.current) return;
       setStep({ name: "upload", error: e instanceof Error ? e.message : "문서를 읽지 못했어요." });
@@ -107,8 +118,8 @@ export default function ReviewPage() {
         {user && step.name === "reading" && (
           <div className={`flex flex-col items-center gap-3 px-6 py-12 text-center ${CARD}`} role="status">
             <Spinner className="h-6 w-6" />
-            <p className="text-[16px] font-bold text-slate-950">예산표를 읽고 있어요</p>
-            <p className="max-w-full truncate text-[13px] text-slate-500">{step.file} · 보통 10~30초, 큰 문서는 1분쯤 걸려요</p>
+            <p className="text-[16px] font-bold text-slate-950">문서를 읽고 점검하고 있어요</p>
+            <p className="max-w-full truncate text-[13px] text-slate-500">{step.file} · 보통 5~10초</p>
           </div>
         )}
         {user && step.name === "confirm" && doc && extracted && (
@@ -120,7 +131,7 @@ export default function ReviewPage() {
             )}
             {!doc.income.length && !doc.expense.length && (
               <p className="mb-3 rounded-2xl bg-amber-50 px-4 py-3 text-[14px] text-amber-800">
-                수입·지출 표를 찾지 못했어요. 예산표가 있는 문서라면 아래 표를 직접 채워 주세요. 그대로 점검하면 원문 점검 결과만 보여요.
+                수입·지출 표를 찾지 못했어요. 예산표가 있는 문서라면 아래에 직접 채워 주세요.
               </p>
             )}
             <ConfirmTable doc={doc} onChange={setDoc} onConfirm={confirm} onReset={reset} method={extracted.method} busy={checking} />

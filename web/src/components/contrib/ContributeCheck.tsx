@@ -14,7 +14,7 @@ export default function ContributeCheck({ checked, onChange }: { checked: boolea
         className="mt-0.5 h-4 w-4 shrink-0 accent-slate-900"
       />
       <span>
-        서비스 개선에 쓰도록 허락해요 (원치 않으면 해제) · 이름·학번·연락처를 가린 내용만 1년 보관하고 언제든 지울 수 있어요.{" "}
+        서비스 개선에 쓰도록 허락해요 · 이름·학번·연락처는 가리고 1년 보관, 언제든 삭제{" "}
         <Link href="/privacy" className="font-semibold text-indigo-600 hover:underline">
           자세히
         </Link>

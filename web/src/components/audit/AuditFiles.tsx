@@ -111,7 +111,7 @@ export default function AuditFiles({ files, onFiles }: { files: Picked[]; onFile
         {unmatched.length > 0 && (
           <p className="text-[13px] text-amber-700">
             제출 자료 종류를 알 수 없는 파일 {unmatched.length}개 ({unmatched.slice(0, 3).join(", ")}
-            {unmatched.length > 3 ? " 등" : ""}) — 파일 이름에 결산서·영수증·회의록처럼 자료 종류를 넣으면 더 정확히 점검해요.
+            {unmatched.length > 3 ? " 등" : ""}) — 파일 이름에 자료 종류(결산서·영수증·회의록)를 넣어 주세요.
           </p>
         )}
         <input

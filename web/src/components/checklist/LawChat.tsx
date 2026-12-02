@@ -111,7 +111,7 @@ export default function LawChat({ topic }: { topic: string }) {
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="text-[18px] font-extrabold tracking-tight text-slate-950">점검표에 없는 걸 물어보세요</h2>
-          <p className="mt-1 text-[14px] text-slate-500">법제처 법령에서 조문을 찾아 답하고, 근거 조문 원문 링크를 붙여요.</p>
+          <p className="mt-1 text-[14px] text-slate-500">법제처 법령에서 조문을 찾아 답해요.</p>
         </div>
         {entries.length > 0 && !pending && (
           <button type="button" onClick={() => setEntries([])} className={`${BTN_SM} ${BTN_GHOST} shrink-0`}>
@@ -145,7 +145,7 @@ export default function LawChat({ topic }: { topic: string }) {
               <p className="ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-md bg-slate-950 px-4 py-2.5 text-[14px] leading-relaxed text-white">{pending}</p>
               <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-[13px] text-slate-600" role="status">
                 <Spinner />
-                법령을 찾아 조문을 확인하고 있어요. 보통 20~40초 걸려요.
+                조문을 찾고 있어요 · 20~40초
               </div>
             </li>
           )}
@@ -182,9 +182,7 @@ export default function LawChat({ topic }: { topic: string }) {
           </button>
         </div>
         {error && <p className="mt-2 text-[13px] font-medium text-rose-600">{error}</p>}
-        <p className="mt-2 text-[12px] text-slate-500">
-          참고 정보예요. 세무·법률 자문이 아니니 중요한 결정은 세무서·관할 구청이나 전문가와 확인해요. 학생회 회칙·세칙은 &lsquo;규정 질문&rsquo;에서 물어보세요. 하루 20번까지.
-        </p>
+        <p className="mt-2 text-[12px] text-slate-500">참고용이에요. 학생회 회칙·세칙은 &lsquo;규정 질문&rsquo;에서 물어보세요.</p>
       </form>
     </section>
   );

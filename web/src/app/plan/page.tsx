@@ -128,7 +128,7 @@ function PlanForm({
           label="목적"
           maxLength={400}
           value={input.purpose}
-          placeholder="시험 기간 학우를 응원하고 납부자 혜택을 주고자 해요."
+          placeholder="시험 기간 학우를 응원하고 납부자 혜택을 주고자 합니다."
           onChange={(purpose) => set({ purpose })}
           action={<SuggestButton field="purpose" input={input} onText={(purpose) => set({ purpose })} />}
         />
@@ -168,7 +168,7 @@ function PlanForm({
         />
         <Text label="인준 회의 (선택)" maxLength={60} value={input.meeting} placeholder="2학기 1차 정기총회" onChange={(meeting) => set({ meeting })} />
         <DateField label="인준 회의일 (선택)" value={input.meeting_date} onChange={(meeting_date) => set({ meeting_date })} />
-        <Text label="대수 (선택, 표지 명의)" maxLength={20} value={input.term} placeholder="제43대" onChange={(term) => set({ term })} />
+        <Text label="대수 (선택)" maxLength={20} value={input.term} placeholder="제43대" onChange={(term) => set({ term })} />
       </Form>
       <div className="mt-3">
         <ContributeCheck checked={contribute} onChange={onContribute} />
@@ -419,7 +419,7 @@ function Result({
         <p className="text-[12px] text-slate-500">단가는 어림값이에요. 견적을 받아 고쳐 주세요.</p>
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={onReset} className={`${BTN_MD} ${BTN_SECONDARY}`}>
-            새로 쓰기
+            개요 고치기
           </button>
           <SaveButton
             key={result.text}
@@ -524,7 +524,7 @@ export default function PlanPage() {
           <div className={`flex flex-col items-center gap-3 px-6 py-12 text-center ${CARD}`} role="status">
             <Spinner className="h-6 w-6" />
             <p className="text-[16px] font-bold text-slate-950">초안을 쓰고 있어요</p>
-            <p className="text-[13px] text-slate-500">보통 10~20초, 길면 1분쯤 걸려요</p>
+            <p className="text-[13px] text-slate-500">보통 5~10초</p>
           </div>
         )}
         {user && step.name === "result" && (
