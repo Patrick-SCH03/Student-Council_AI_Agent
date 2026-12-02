@@ -143,9 +143,9 @@ export default function ConfirmTable({
   const event = doc.event_dates[0];
   return (
     <section className={`p-5 sm:p-6 ${CARD}`}>
-      <h2 className="text-[18px] font-extrabold tracking-tight text-slate-950">읽어 온 예산표를 확인해 주세요</h2>
+      <h2 className="text-[18px] font-extrabold tracking-tight text-slate-950">읽어 온 예산표</h2>
       <p className="mt-1 text-[14px] text-slate-500">
-        {method === "rule" ? "표 모양을 일부만 읽었어요. " : ""}원문과 다른 숫자가 있으면 고친 뒤 점검해요.
+        {method === "rule" ? "표를 일부만 읽었어요. " : ""}원문과 다른 숫자만 고쳐 주세요.
       </p>
 
       <div className="mt-5 grid gap-3 sm:grid-cols-2">
@@ -196,7 +196,7 @@ export default function ConfirmTable({
           다른 문서
         </button>
         <button type="button" onClick={onConfirm} disabled={busy} className={`${BTN_MD} ${BTN_PRIMARY}`}>
-          {busy ? "점검하고 있어요…" : "이대로 점검하기"}
+          {busy ? "점검하고 있어요…" : "점검하기"}
         </button>
       </div>
     </section>

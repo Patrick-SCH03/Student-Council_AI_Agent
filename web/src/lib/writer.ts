@@ -195,7 +195,6 @@ export function letterChecks(l: LetterInput): Check[] {
       text: "사비 처리 허가 요청은 '허가 대상이 아니며 감사처분 사유가 될 수 있다'는 회신을 받은 사례가 있어요. 규정 질문으로 먼저 확인해요.",
     });
   }
-  if (!out.length) out.push({ ok: true, text: "연도·제목에 문제가 보이지 않아요." });
   return out;
 }
 
@@ -215,42 +214,49 @@ export function appointChecks(a: AppointInput, org = ""): Check[] {
   const hits = new Set<Consent>();
   for (const r of filled) if (r.kind === "임명") for (const c of CONSENT) if (c.match(r.role, level)) hits.add(c);
   for (const c of hits) out.push({ ok: false, text: `${josa(c.role, "은", "는")} ${c.need} 임명할 수 있어요(${c.basis}). 동의·인준을 받은 회의록을 함께 보관해요.` });
-  if (!hits.size) out.push({ ok: true, text: `사전 동의가 필요한 직책: ${CONSENT.map((c) => `${c.role}(${c.who})`).join(", ")}.` });
   return out;
 }
 
 // 임명 전에 의결기구의 동의·인준이 필요한 직책. '국장'은 기구 이름으로 총학생회·단과대학을 가른다(학과 학생회 국장은 해당 없음)
 type Level = "central" | "college" | "other";
-type Consent = { match: (role: string, level: Level) => boolean; role: string; who: string; need: string; basis: string };
+type Consent = { match: (role: string, level: Level) => boolean; role: string; need: string; basis: string };
 const CONSENT: Consent[] = [
   {
     match: (r, l) => /집행국장/.test(r) || (l === "central" && /국장/.test(r)),
-    role: "총학생회 수석집행국장·집행국장", who: "총대의원회", need: "총대의원회의 동의를 얻어", basis: "중앙학생회칙 제57조 제2항",
+    role: "총학생회 수석집행국장·집행국장", need: "총대의원회의 동의를 얻어", basis: "중앙학생회칙 제57조 제2항",
   },
   {
     // 세칙은 '대의원총회의 임명동의를 받은 집행부 임원'을 전제로 두고, 구체적인 절차는 단과대학 학생회칙에 있다
     match: (r, l) => l === "college" && /국장/.test(r) && !/집행국장/.test(r),
-    role: "단과대학 국장급 임원", who: "단과대학 대의원총회 인준", need: "단과대학 대의원총회의 인준을 받아",
+    role: "단과대학 국장급 임원", need: "단과대학 대의원총회의 인준을 받아",
     basis: "단과대학 학생회칙, 단과대학ㆍ전공 학생자치에 관한 세칙 제46조 제1항 제2호",
   },
-  { match: (r) => /예하기구/.test(r), role: "예하기구의 장", who: "총대의원회", need: "총대의원회의 동의를 얻어", basis: "중앙학생회칙 제62조 제2항" },
-  { match: (r) => /복지위원장/.test(r), role: "학생복지위원장", who: "대의원총회", need: "대의원총회의 동의를 얻어", basis: "총학생회 조직 구성에 관한 세칙 제17조 제1항" },
-  { match: (r) => /부총학생회장/.test(r), role: "궐위로 지명한 부총학생회장", who: "총대의원회 재적 과반 인준", need: "총대의원회 재적대의원 과반수의 찬성(인준)을 받아야", basis: "중앙학생회칙 제51조 제2항" },
-  { match: (r) => /과대|학과\s*대표|급대표/.test(r), role: "학년별 과대표", who: "단과대학 대의원회", need: "단과대학 대의원회의 동의를 받아", basis: "단과대학ㆍ전공 학생자치에 관한 세칙 제48조 제1항" },
+  { match: (r) => /예하기구/.test(r), role: "예하기구의 장", need: "총대의원회의 동의를 얻어", basis: "중앙학생회칙 제62조 제2항" },
+  { match: (r) => /복지위원장/.test(r), role: "학생복지위원장", need: "대의원총회의 동의를 얻어", basis: "총학생회 조직 구성에 관한 세칙 제17조 제1항" },
+  { match: (r) => /부총학생회장/.test(r), role: "궐위로 지명한 부총학생회장", need: "총대의원회 재적대의원 과반수의 찬성(인준)을 받아야", basis: "중앙학생회칙 제51조 제2항" },
+  { match: (r) => /과대|학과\s*대표|급대표/.test(r), role: "학년별 과대표", need: "단과대학 대의원회의 동의를 받아", basis: "단과대학ㆍ전공 학생자치에 관한 세칙 제48조 제1항" },
 ];
 
-export function appointText(a: AppointInput): string {
+/** 기구 이름에서 대표 직함을 만든다: '컴퓨터공학과 학생회' → '컴퓨터공학과 학생회장'. 모르면 빈 문자열 */
+export function headOf(org: string): string {
+  const o = org.trim();
+  return /(학생회|위원회|연합회|대의원회)$/.test(o) ? `${o}${o.endsWith("위원회") ? " 위원장" : o.endsWith("대의원회") ? " 의장" : "장"}` : "";
+}
+
+/** org: 화면 위 '우리 기구' — 양식의 기구 이름·공고하는 사람을 비워 두면 이것으로 채운다 */
+export function appointText(a: AppointInput, org = ""): string {
+  const unit = a.org.trim() || org.trim();
   const date = a.date ? a.date.replaceAll("-", ". ") + "." : "20  .  .  .";
   const rows = a.rows.filter((r) => r.role.trim() || r.name.trim()).map((r) => `  ${r.kind}  ${r.role || "○○"}  ${r.name || "○○○"}`);
   return [
     `사령`,
     ``,
-    `${josa(a.org || "○○ 학생회", "은", "는")} 아래와 같이 임면하였음을 공고합니다.`,
+    `${josa(unit || "○○ 학생회", "은", "는")} 아래와 같이 임면하였음을 공고합니다.`,
     ``,
     ...(rows.length ? rows : ["  임명  ○○  ○○○"]),
     ``,
     `효력 발생일: ${date}`,
     ``,
-    a.head || "○○ 학생회장",
+    a.head.trim() || headOf(unit) || "○○ 학생회장",
   ].join("\n");
 }

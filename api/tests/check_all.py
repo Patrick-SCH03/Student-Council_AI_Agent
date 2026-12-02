@@ -2805,6 +2805,59 @@ def _():
     assert "5678" not in mask_text("연락처 010-1234-5678") and "5678" not in mask_text("전화01012345678")
 
 
+def _extract_text_case(service, text: bytes, run: bool = True):
+    """파일 읽기는 건너뛰고(여기서 볼 건 모델 호출 쪽) 추출만 돌린다."""
+    from app.review.extract import Extracted
+
+    file = Extracted(kind="pdf", text=text.decode(), findings=[])
+
+    async def go():
+        with patch.object(service, "extract_file", lambda _n, _d: file):
+            return await service.extract("a.pdf", b"x")
+
+    return _run(go()) if run else go()
+
+
+@case("문서 검토 속도: 추출은 생각 없이 부르고, 상한(스키마가 식어 느릴 때)을 넘기면 기다리지 않고 규칙 기반으로 넘어가며 뒤에서 다시 준비한다")
+def _():
+    import asyncio
+
+    from app.agents import claude_agents
+    from app.review import service
+    from app.review.models import BudgetDoc
+
+    text = "1) 수입\n항목 금액\n자치비 1,000원\n합계 1,000원\n".encode()
+    seen = {}
+
+    async def fast(system, user, schema, **kw):
+        seen.update(kw)
+        return BudgetDoc(title="t")
+
+    with patch.object(service, "MOCK_MODE", False), patch.object(claude_agents, "structured", fast):
+        r = _extract_text_case(service, text)
+    assert r.method == "ai" and seen.get("think") is False and seen.get("timeout") == service.EXTRACT_TIMEOUT
+
+    warmed = []
+
+    async def slow(system, user, schema, **kw):
+        await asyncio.sleep(5)
+
+    async def fake_warm():
+        warmed.append(1)
+
+    async def go():
+        with patch.object(service, "MOCK_MODE", False), patch.object(claude_agents, "structured", slow), \
+                patch.object(service, "EXTRACT_DEADLINE", 0.05), patch.object(service, "warm_up", fake_warm), \
+                patch.object(service, "_warming", None):
+            out = await _extract_text_case(service, text, run=False)
+            await asyncio.sleep(0.01)  # 뒤에서 도는 재준비가 시작될 틈
+            return out
+
+    r = _run(go())
+    assert r.method == "rule" and warmed == [1], (r.method, warmed)
+    assert service.WARM_EVERY < 24 * 60 * 60  # 준비 상태는 24시간만 유지된다
+
+
 @case("파일럿 반영(규정 메모): 문서 원문에 없는 구절을 근거로 한 메모(일반론)는 내보내지 않는다")
 def _():
     from app.agents import claude_agents

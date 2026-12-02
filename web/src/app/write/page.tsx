@@ -6,12 +6,14 @@ import { Fragment, useEffect, useState } from "react";
 
 import { Area, Form, INPUT, Num, Output, Text } from "@/components/form/Fields";
 import { blocksText } from "@/lib/office/blocks";
-import { excelBlob, fileName, word } from "@/lib/office/download";
+import { docName, excelBlob, fileName, word } from "@/lib/office/download";
 import { appointBlocks, changeBlocks, incidentBlocks, letterBlocks, paymentBlocks } from "@/lib/office/forms";
 import RequireLogin from "@/components/auth/RequireLogin";
+import { useAuth } from "@/components/auth/AuthProvider";
 import PageHeader from "@/components/shell/PageHeader";
 import LedgerPanel from "@/components/write/LedgerPanel";
 import MinutesForm from "@/components/write/MinutesForm";
+import { loadProfile, setProfileOrg } from "@/lib/profile";
 import { parseWon } from "@/lib/review-model";
 import { type ProjectSummary, parseBudgets, parseSpends, settle, settleIssues, settleTsv } from "@/lib/settle";
 import { BTN_GHOST, BTN_SM, PAGE } from "@/lib/ui";
@@ -20,6 +22,7 @@ import {
   CAUSES,
   appointChecks,
   appointText,
+  headOf,
   type ChangeInput,
   type Check,
   type IncidentInput,
@@ -114,7 +117,7 @@ function PaymentForm({ org }: OrgProps) {
         text={paymentText(p)}
         checks={paymentChecks(p)}
         preview={<PaymentSheet p={p} />}
-        file={word(`${p.event || "행사"} 지급 확인서`, () => paymentBlocks(p, org))}
+        file={word(docName("지급 확인서", `${p.event} ${p.reason}`, org), () => paymentBlocks(p, org))}
       />
     </>
   );
@@ -204,7 +207,7 @@ function IncidentForm({ org }: OrgProps) {
           onChange={(followUp) => setC({ ...c, followUp })}
         />
       </Form>
-      <Output text={incidentText(c)} checks={incidentChecks(c)} file={word("경위서", () => incidentBlocks(c, org))} />
+      <Output text={incidentText(c)} checks={incidentChecks(c)} file={word(docName("경위서", "", org), () => incidentBlocks(c, org), c.date)} />
     </>
   );
 }
@@ -229,15 +232,17 @@ function ChangeForm({ org }: OrgProps) {
       <Output
         text={changeText(c)}
         checks={changeChecks(c)}
-        file={word(`${c.item || "예산"} 변경 사유서`, () => changeBlocks(c, org))}
+        file={word(docName("예산 변경 사유서", c.item, org), () => changeBlocks(c, org))}
       />
     </>
   );
 }
 
-function LetterForm() {
+function LetterForm({ org }: OrgProps) {
   const today = localToday();
   const [l, setL] = useState<LetterInput>({ number: "", date: today, to: "", cc: "", title: "", body: "", attachments: "", from: "" });
+  // 발신 명의를 비워 두면 '우리 기구'의 대표 직함으로 채운다
+  const filled = { ...l, from: l.from.trim() || headOf(org) };
   return (
     <>
       <Form title="공문">
@@ -266,7 +271,7 @@ function LetterForm() {
           placeholder={"사업계획서 1부\n예산안 1부"}
           onChange={(attachments) => setL({ ...l, attachments })}
         />
-        <Text label="발신 명의" value={l.from} placeholder="가나다학과 학생회장" onChange={(from) => setL({ ...l, from })} />
+        <Text label="발신 명의" value={l.from} placeholder={headOf(org) || "가나다학과 학생회장"} onChange={(from) => setL({ ...l, from })} />
         <Text
           label="기안자 (선택)"
           value={l.drafter ?? ""}
@@ -282,9 +287,9 @@ function LetterForm() {
         />
       </Form>
       <Output
-        text={blocksText(letterBlocks(l))}
+        text={blocksText(letterBlocks(filled))}
         checks={letterChecks(l)}
-        file={word(`공문 ${l.title || ""}`, () => letterBlocks(l))}
+        file={word(docName(l.title.trim() ? "" : "공문", l.title, l.number.trim() ? `[${l.number.replace(/[[\]]/g, "").trim()}]` : ""), () => letterBlocks(filled), l.date)}
       />
       <LedgerPanel date={l.date} title={l.title} recipient={l.to} onNumber={(number) => setL((prev) => ({ ...prev, number }))} />
     </>
@@ -340,9 +345,9 @@ function AppointForm({ org }: OrgProps) {
             + 사람 추가
           </button>
         </div>
-        <Text label="공고하는 사람" value={a.head} placeholder="가나다학과 학생회장" wide onChange={(head) => setA({ ...a, head })} />
+        <Text label="공고하는 사람" value={a.head} placeholder={headOf(a.org || org) || "가나다학과 학생회장"} wide onChange={(head) => setA({ ...a, head })} />
       </Form>
-      <Output text={appointText(a)} checks={appointChecks(a, org)} file={word("사령 공고", () => appointBlocks(a, org))} />
+      <Output text={appointText(a, org)} checks={appointChecks(a, org)} file={word(docName("사령 공고", "", a.org || org), () => appointBlocks(a, org), a.date)} />
     </>
   );
 }
@@ -395,7 +400,7 @@ function SettleSheet({ summary }: { summary: ProjectSummary[] }) {
   );
 }
 
-function SettleForm() {
+function SettleForm({ org }: OrgProps) {
   const [unit, setUnit] = useState("");
   const [budgetText, setBudgetText] = useState("");
   const [spendText, setSpendText] = useState("");
@@ -434,7 +439,7 @@ function SettleForm() {
           preview={<SettleSheet summary={summary} />}
           file={{
             label: "엑셀로 받기",
-            name: fileName(`${unit || "학생회"} 사업별 정산서`, "xlsx"),
+            name: fileName(docName("사업별 정산서", "", org || unit), "xlsx"),
             make: () => excelBlob(unit, summary, settleIssues(summary, spends)),
           }}
         />
@@ -459,15 +464,21 @@ export default function WritePage() {
   const [kind, setKind] = useState(KINDS[0].id);
   const [org, setOrg] = useState("");
   const Active = (KINDS.find((k) => k.id === kind) ?? KINDS[0]).Form;
-  // 기구 이름은 이 브라우저에만 기억한다 (Word 문서 머리에 들어감). 하이드레이션이 어긋나지 않게 마운트 후 읽는다
+  const { user } = useAuth();
+  const owner = user ? user.email : null;
+  // 기구 이름은 이 브라우저에만 기억한다 (Word 문서 머리·파일 이름에 들어감). 기획 도우미에서 적은 기구도 같이 쓴다.
+  // 하이드레이션이 어긋나지 않게 마운트 후 읽는다
   useEffect(() => {
+    let saved = "";
     try {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- 하이드레이션 안전을 위한 마운트 후 복원
-      setOrg(localStorage.getItem(ORG_KEY) ?? "");
+      saved = localStorage.getItem(ORG_KEY) ?? "";
     } catch {
       // 저장소 차단 환경은 무시
     }
-  }, []);
+    const fromProfile = owner ? (loadProfile(owner)?.org ?? "") : "";
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 하이드레이션 안전을 위한 마운트 후 복원
+    setOrg((prev) => prev || saved || fromProfile);
+  }, [owner]);
   const saveOrg = (value: string) => {
     setOrg(value);
     try {
@@ -505,7 +516,9 @@ export default function WritePage() {
           <input
             value={org}
             onChange={(e) => saveOrg(e.target.value)}
-            placeholder="가나다학과 학생회 — Word 문서 머리에 들어가요"
+            // 프로필(기획 도우미와 같이 쓰는 값)에는 다 적고 칸을 벗어날 때만 — 치는 도중의 조각이 남지 않게
+            onBlur={(e) => owner && setProfileOrg(owner, e.target.value)}
+            placeholder="가나다학과 학생회"
             maxLength={40}
             className={INPUT}
           />

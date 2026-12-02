@@ -34,8 +34,13 @@ TOPICS: dict[str, tuple[tuple[str, ...], str]] = {
     "계좌": (("명의", "통장", "계좌"), "공금전용계좌 수입 현금 보관"),
 }
 BASE_QUERY = "예산 집행 지출 증빙 예비비"
-EXTRACT_TIMEOUT = 90  # 15쪽 안팎 문서 추출이 30초를 넘는 일이 있었다 (2026-11-28 평가)
+# 추출은 표를 옮겨 적는 일이라 생각 없이 쓴다: 표본 14건 검출 12/12 그대로, 문서당 9~12초 → 3~4초 (2026-12-02 실측).
+# 준비된 스키마로는 2.5~5초면 끝난다. 50초를 넘기면 스키마가 식은 것(24시간 미사용 → 다시 준비에 100초 안팎)이라
+# 기다리지 않고 규칙 기반으로 넘어가고, 뒤에서 다시 준비해 둔다. 2026-12-01 운영에서 113초를 기다린 일이 있었다.
+EXTRACT_TIMEOUT = 45
+EXTRACT_DEADLINE = 50
 NOTES_TIMEOUT = 60
+WARM_EVERY = 6 * 60 * 60  # 스키마 준비 상태는 마지막 사용 뒤 24시간 유지된다 — 6시간마다 다시 써 둔다
 MAX_NOTES = 3
 
 # 계산 검사가 이미 잡은 주제 — 메모가 같은 말을 되풀이하지 않게 거른다
@@ -103,24 +108,48 @@ async def extract(filename: str, data: bytes, usage: Usage | None = None) -> Ext
     from app.agents import claude_agents
 
     try:
-        doc = await claude_agents.structured(
-            prompts.EXTRACT_SYSTEM,
-            prompts.EXTRACT_USER.format(filename=mask_text(filename), text=masked),
-            BudgetDoc,
-            on_usage=usage.add,
-            timeout=EXTRACT_TIMEOUT,
+        doc = await asyncio.wait_for(
+            claude_agents.structured(
+                prompts.EXTRACT_SYSTEM,
+                prompts.EXTRACT_USER.format(filename=mask_text(filename), text=masked),
+                BudgetDoc,
+                on_usage=usage.add,
+                timeout=EXTRACT_TIMEOUT,
+                think=False,
+            ),
+            EXTRACT_DEADLINE,  # 재시도까지 합친 상한
         )
         return ExtractResult(file, drop_unit_price_lines(doc), "ai", usage)
     except Exception as e:  # noqa: BLE001 - 추출 실패는 규칙 기반으로 이어 간다
         print(f"문서 검토 추출 실패, 규칙 기반으로 진행: {type(e).__name__}: {e}")
+        if isinstance(e, TimeoutError) or "timeout" in type(e).__name__.lower():
+            rewarm()  # 스키마가 식었을 가능성이 크다 — 다음 사람은 기다리지 않게
         return ExtractResult(file, heuristic_extract(filename, file.text), "rule", usage)
 
 
-async def warm_up() -> None:
-    """서버 기동 때 추출·메모 스키마를 한 번 써 둔다.
+_warming: asyncio.Task | None = None
 
-    구조화 출력은 새 스키마를 처음 쓸 때 문법을 컴파일하느라 100초 가까이 걸렸다(2026-11-28 실측, 이후 13초).
+
+def rewarm() -> None:
+    """뒤에서 스키마를 다시 준비한다 (이미 하는 중이면 그대로 둔다)."""
+    global _warming
+    if _warming is None or _warming.done():
+        _warming = asyncio.create_task(warm_up())
+
+
+async def keep_warm() -> None:
+    """기동 때 한 번, 그 뒤 6시간마다 스키마를 써 둔다 — 며칠 만에 온 첫 사용자도 기다리지 않게 (호출당 약 $0.0005)."""
+    while True:
+        await warm_up()
+        await asyncio.sleep(WARM_EVERY)
+
+
+async def warm_up() -> None:
+    """추출·메모 스키마를 한 번 써 둔다 (keep_warm이 기동 때와 6시간마다 부른다).
+
+    구조화 출력은 새 스키마를 처음 쓸 때 문법을 컴파일하느라 100초 가까이 걸렸다(2026-11-28 실측).
     첫 사용자가 그 시간을 기다리지 않게 아주 짧은 문서로 미리 부른다 (호출당 $0.001 미만).
+    실제 호출과 같은 설정(추출은 생각 끔)으로 불러야 한다 — 설정이 다르면 준비가 따로 된다(2026-12-02 첫 호출 48초).
     """
     if MOCK_MODE:
         return
@@ -131,7 +160,7 @@ async def warm_up() -> None:
     results = await asyncio.gather(
         claude_agents.structured(
             prompts.EXTRACT_SYSTEM, prompts.EXTRACT_USER.format(filename="warmup.pdf", text=sample),
-            BudgetDoc, on_usage=lambda _u: None, timeout=180,
+            BudgetDoc, on_usage=lambda _u: None, timeout=180, think=False,
         ),
         claude_agents.structured(
             prompts.NOTES_SYSTEM, prompts.NOTES_USER.format(regulations="", already="(없음)", text=sample),

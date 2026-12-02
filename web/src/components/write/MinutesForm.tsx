@@ -11,7 +11,7 @@ import { Spinner } from "@/components/chat/parts";
 import { Area, Form, INPUT, Output } from "@/components/form/Fields";
 import SaveButton from "@/components/workspace/SaveButton";
 import ContributeCheck from "@/components/contrib/ContributeCheck";
-import { word } from "@/lib/office/download";
+import { docName, word } from "@/lib/office/download";
 import { minutesBlocks } from "@/lib/office/forms";
 import { MAX_CHARS, MIN_CHARS, type MinutesResult, minutesChecks, organizeMinutes, todoTopic } from "@/lib/minutes";
 import { BTN_MD, BTN_PRIMARY, CARD } from "@/lib/ui";
@@ -135,7 +135,7 @@ export default function MinutesForm({ org = "" }: { org?: string }) {
         </label>
         <div className="hidden sm:block" />
         <Area
-          label="회의 메모 — 노션·카톡에 적은 그대로 붙여 넣기 (이름은 직책으로 바꿔 정리해요)"
+          label="회의 메모 (적어 둔 그대로 붙여 넣기)"
           rows={10}
           value={text}
           placeholder={"2/11 팀장급 회의\n- 버스 3대 → 2대로 줄이기로 함\n- 견적 다시 받기: 재무팀장 2/13까지"}
@@ -161,7 +161,7 @@ export default function MinutesForm({ org = "" }: { org?: string }) {
           text={state.result.text}
           checks={minutesChecks(state.result.minutes)}
           preview={<MinutesSheet result={state.result} />}
-          file={word(`회의록 ${state.result.minutes.held_on ?? ""}`, () => minutesBlocks(state.result.minutes, org))}
+          file={word(docName("회의록", state.result.minutes.title.replace(/\s*회의록\s*$/, ""), org), () => minutesBlocks(state.result.minutes, org), state.result.minutes.held_on)}
           actions={<SaveButton key={state.result.text} kind="minutes" title={state.result.minutes.title} text={state.result.text} />}
         />
       )}

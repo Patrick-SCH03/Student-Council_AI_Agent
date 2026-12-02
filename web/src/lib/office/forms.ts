@@ -5,7 +5,7 @@
 import type { Minutes } from "../minutes-model.ts";
 import type { AppointInput, ChangeInput, IncidentInput, LetterInput, PaymentInput } from "../writer.ts";
 import { josa, won } from "../format.ts";
-import { changeNumbers, reserveUse, rowsTotal } from "../writer.ts";
+import { changeNumbers, headOf, reserveUse, rowsTotal } from "../writer.ts";
 import { type Block, type Cell, PAGE_BODY, type TocItem, cell, fields, fillGap, labelTable, roughHeight, table } from "./blocks.ts";
 
 const blankDate = "20    .     .     .";
@@ -205,7 +205,7 @@ export function appointBlocks(a: AppointInput, org = ""): Block[] {
   ];
   const sign: Block[] = [
     { t: "para", text: dotDate(a.date), align: "center" },
-    { t: "para", text: `${withSchool(a.head.trim() || "○○ 학생회장")}  (직인)`, big: true },
+    { t: "para", text: `${withSchool(a.head.trim() || headOf(unit) || "○○ 학생회장")}  (직인)`, big: true },
   ];
   // 남는 줄은 명의 위에 6줄까지만 둔다(쪽의 2/3쯤) — 명의가 쪽 맨 아래로 떨어져 가운데가 텅 비지 않게
   const spare = fillGap(top, sign);
