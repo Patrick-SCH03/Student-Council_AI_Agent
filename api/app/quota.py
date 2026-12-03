@@ -23,14 +23,19 @@ def user_key(user: dict) -> str:
     return f"user:{user['id']}"
 
 
+def _who(user: dict) -> str:
+    """진행 중 요청을 세는 열쇠 — 계정 번호 대신 Google 계정. 지우고 다시 가입해도 이어진다 (리뷰 12-03 M3)."""
+    return user.get("google_sub") or f"id:{user['id']}"
+
+
 @contextmanager
 def reserve(user: dict, route: str, limit: int, message: str = "오늘 사용 한도를 다 썼어요. 내일 다시 이용해 주세요."):
     """유료 호출마다 사용자별 하루 한도를 건다. 진행 중 요청도 함께 센다. 관리자는 점검용으로 뺀다.
 
     확인과 예약 사이에 await가 없어(이벤트 루프 한 번에 실행) 동시 요청이 같은 자리를 차지하지 못한다.
     """
-    key = (user_key(user), route)
-    if user["role"] != "admin" and db.count_review_today(key[0], route) + _inflight[key] >= limit:
+    key = (_who(user), route)
+    if user["role"] != "admin" and db.count_review_today(user_key(user), route) + _inflight[key] >= limit:
         raise HTTPException(status_code=429, detail=message)
     _inflight[key] += 1
     try:
@@ -70,6 +75,6 @@ def record(route: str, user: dict, started: float, usage: Usage, error: str | No
     db.record_metric(
         route=route, risk_level=None, status="error" if error else "ok", elapsed=time.monotonic() - started,
         input_tokens=usage.input_tokens, output_tokens=usage.output_tokens, query_preview="",
-        visitor_id=user_key(user), is_admin=user["role"] == "admin", error=error,
+        visitor_id=db.metric_key(user.get("google_sub"), user["id"]), is_admin=user["role"] == "admin", error=error,
         cost_usd=round(usage.cost_usd, 6),
     )

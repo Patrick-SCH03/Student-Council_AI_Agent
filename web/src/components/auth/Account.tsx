@@ -125,11 +125,11 @@ export function LoginCard({ title = "로그인", next }: { title?: string; next?
         <Link href="/terms" className="underline hover:text-slate-900">
           이용약관
         </Link>
-        과{" "}
+        에 동의하게 돼요. 로그인에는 Google 계정 고유 번호·학교 메일·이름을 쓰고, 다루는 방식은{" "}
         <Link href="/privacy" className="underline hover:text-slate-900">
           개인정보처리방침
         </Link>
-        에 동의하게 돼요.
+        에 있어요.
       </p>
     </section>
   );

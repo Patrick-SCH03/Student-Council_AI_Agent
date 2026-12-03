@@ -23,8 +23,23 @@ _EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4}")
 # API 키. 상류 오류 문구(예: Google 403 "Consumer 'api_key:AIza...'")에 키가 그대로 실려 와
 # 지표의 오류 사유·대시보드 툴팁에 남은 적이 있다 (2026-10-24). 잘린 앞부분도 지운다.
 _API_KEY = re.compile(r"AIza[0-9A-Za-z_\-]{8,}|sk-ant-[0-9A-Za-z_\-]{8,}")
+# 주민등록번호·외국인등록번호(뒤 첫 자리 1~8). 동의를 받아도 처리할 수 없는 정보라(개인정보 보호법 제24조의2)
+# AI에 보내거나 저장하기 전에 가린다 — 법률 검토 12-03. 계좌번호(하이픈 두 개)보다 먼저 지운다.
+_YYMMDD = r"\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])"  # 앞자리가 날짜가 아니면('500000-3000000') 금액·번호다 (리뷰 12-03 M4)
+_RRN = re.compile(rf"(?<![\d-]){_YYMMDD}-[1-8]\d{{6}}(?![\d-])")  # 공백 없음 — 아래 스트리밍 보류 규칙(공백 뒤는 확정)을 지킨다
+
+# 들어오는 글(문서·질문)에서만 쓰는 넓은 꼴: '901231 - 1234567'·'901231–1234567'. 공백이 있어 스트리밍 보류 규칙과 맞지 않으므로
+# _PATTERNS에는 넣지 않고 tame()·질문 입구에서 먼저 지운다 (리뷰 12-03 — PDF 추출 글은 하이픈 둘레에 공백이 흔하다)
+_RRN_LOOSE = re.compile(rf"(?<![\d-]){_YYMMDD}[ \t]?[-‐-―−][ \t]?[1-8]\d{{6}}(?![\d-])(?![ \t]?원)")
+RRN_MASK = "(주민등록번호 비공개)"
+
+
+def hide_rrn(text: str) -> str:
+    return _RRN_LOOSE.sub(RRN_MASK, text) if text else text
+
 
 _PATTERNS: list[tuple[re.Pattern, str]] = [
+    (_RRN, RRN_MASK),
     (_PHONE, "010-****-****"),
     (_ACCOUNT, "(계좌번호 비공개)"),
     (_EMAIL, "(이메일 비공개)"),
@@ -95,6 +110,7 @@ def tame(text: str) -> str:
     """
     if not text:
         return text
+    text = hide_rrn(text)
     text = _LONG_WS.sub(lambda m: "\n\n" if "\n" in m[0] else " " * 8, text)
     if len(text) <= MAX_LINE or all(len(line) <= MAX_LINE for line in text.split("\n")):
         return text

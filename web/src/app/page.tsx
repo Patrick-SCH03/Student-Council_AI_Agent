@@ -40,10 +40,9 @@ const STARTS: Start[] = [
   {
     href: "/audit",
     title: "정기감사 대비",
-    desc: "오픈 준비 중이에요",
+    desc: "제출 자료를 감사 폴더 양식대로 점검해요",
     icon: icons.audit,
     tone: "from-amber-100 to-orange-50 text-amber-700",
-    soon: true,
   },
 ];
 

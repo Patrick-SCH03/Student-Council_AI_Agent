@@ -152,7 +152,11 @@ def require_role(*roles: str):
 
 
 def _public(user: dict) -> dict:
-    return {"email": user["email"], "name": user["name"], "role": user["role"]}
+    return {
+        "email": user["email"], "name": user["name"], "role": user["role"],
+        # 서비스 개선 선택 동의 — 로그인 뒤 한 번 묻고(asked), 내 작업함에서 언제든 바꾼다
+        "contribute": bool(user.get("contribute_consent")), "contribute_asked": bool(user.get("contribute_asked_at")),
+    }
 
 
 def _set_cookie(response: Response, token: str | None) -> None:
@@ -188,6 +192,7 @@ def login_google(body: GoogleLogin, request: Request, response: Response) -> dic
     if db.is_blocked(info["sub"]):  # 막힌 계정은 로그인 기록(최근 로그인 시각)도 바꾸지 않는다
         raise HTTPException(status_code=403, detail="이용이 제한된 계정이에요. 사이드바의 '오류 신고·문의'로 알려 주세요.")
     user = db.upsert_user(info["sub"], info["email"], info["name"], _role_of(info["email"]))
+    db.relink_deleted(info["sub"], user["id"])  # 오늘 지운 계정이면 오늘 이용 횟수를 이어 센다
     # 이전 세션이 있으면 폐기하고 새로 발급한다 (세션 고정 방지)
     old = _session_token(request)
     if old:
@@ -202,6 +207,27 @@ def login_google(body: GoogleLogin, request: Request, response: Response) -> dic
 @router.get("/me")
 def me(user: dict = Depends(current_user)) -> dict:
     return {"user": _public(user)}
+
+
+class ContributeIn(BaseModel):
+    agree: bool
+
+
+@router.put("/me/contribute")
+def set_contribute(body: ContributeIn, user: dict = Depends(current_user)) -> dict:
+    """서비스 개선 선택 동의 켜기·끄기. 꺼도 이미 보관한 자료는 내 작업함의 '모두 지우기'로 지운다."""
+    from app.contrib import CONSENT_VERSION
+
+    db.set_contribute(user["id"], CONSENT_VERSION if body.agree else None)
+    return {"user": _public({**user, "contribute_consent": CONSENT_VERSION if body.agree else None, "contribute_asked_at": "now"})}
+
+
+@router.delete("/me")
+def delete_me(response: Response, user: dict = Depends(current_user)) -> dict:
+    """본인 계정 삭제: 계정·세션·문서 번호 대장·개선용 자료를 지운다(관리자가 지울 때와 같음). 지표는 연결만 끊는다."""
+    db.delete_user(user["id"])
+    _set_cookie(response, None)
+    return {"deleted": True}
 
 
 @router.post("/logout")

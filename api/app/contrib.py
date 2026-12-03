@@ -1,4 +1,4 @@
-"""서비스 개선용 자료 — 이용자가 '개선에 쓰도록 허락'을 고른 요청만 가명 처리해 보관한다 (기본 허락, 해제 가능).
+"""서비스 개선용 자료 — 이용자가 '개선에 쓰도록 허락'을 고른 요청만 가명 처리해 보관한다 (처음엔 비어 있음 — 고른 사람만, 2026-12-03).
 
 보관: 원본 파일은 버리고, 추출한 본문과 결과를 가명 처리해 1년. 이용자가 확인 표에서 고친 값(정답)도 붙인다.
 쓰임: 평가셋·규칙·프롬프트 개선. 외부 회사의 모델 학습에 넘기지 않는다.
@@ -17,7 +17,7 @@ from app.auth import current_user, origin_guard
 from app.config import IP_HASH_SALT
 from app.privacy import mask_text, tame
 
-CONSENT_VERSION = "2026-11-28"
+CONSENT_VERSION = "2026-12-03-account"  # 동의 문구를 바꾸면 올린다 — 어느 문구에 동의했는지 남긴다
 KINDS = ("review", "plan", "minutes")
 MAX_TEXT = 60_000
 
@@ -144,7 +144,8 @@ def _known_names(obj, keys: set[str]) -> set[str]:
     return {w for w in words if _key(w) in keys}
 
 
-def save(user_id: int, kind: str, source: str, text: str, result: dict) -> int:
+def save(user_id: int, kind: str, source: str, text: str, result: dict) -> int | None:
+    """계정이 지금 동의한 상태일 때만 보관한다(아니면 None) — 판단은 db.add_contribution이 저장하는 순간에 한다."""
     assert kind in KINDS
     # 본문 명단에서 찾은 이름은 결과(예: 회의록 할 일 담당)에서도 가린다
     names = listed_names(text) | listed_names(json.dumps(result, ensure_ascii=False))
@@ -154,7 +155,6 @@ def save(user_id: int, kind: str, source: str, text: str, result: dict) -> int:
         source=deidentify(source, names)[:200],
         text=deidentify(text, names)[:MAX_TEXT],
         result=json.dumps(_deidentify_obj(result, names), ensure_ascii=False),
-        consent=CONSENT_VERSION,
         name_keys=json.dumps(sorted(_key(n) for n in names)),
     )
 

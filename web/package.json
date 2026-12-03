@@ -1,6 +1,6 @@
 {
   "name": "web",
-  "version": "3.5.0",
+  "version": "3.6.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -12,6 +12,7 @@
   "dependencies": {
     "docx": "9.15.1",
     "exceljs": "4.4.0",
+    "fflate": "0.8.3",
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",

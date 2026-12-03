@@ -26,6 +26,7 @@ import {
 import EventsSettings from "./EventsSettings";
 import MembersPanel from "./MembersPanel";
 import NoticeSettings from "./NoticeSettings";
+import ToolUsage from "./ToolUsage";
 
 export default function StatsPage() {
   const [stats, setStats] = useState<Stats | null>(null);
@@ -268,6 +269,8 @@ export default function StatsPage() {
           </div>
         </div>
       </div>
+
+      <ToolUsage tools={stats.tools ?? []} findings={stats.finding_codes ?? []} />
 
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
         <div className={`rounded-2xl border border-slate-200 bg-white p-5 ${CARD_SHADOW}`}>

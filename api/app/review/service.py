@@ -197,11 +197,32 @@ async def warm_up() -> None:
             prompts.FIX_SYSTEM, prompts.FIX_USER.format(finding="title: 지출 합계가 맞지 않아요", text=sample),
             _Fix, max_tokens=FIX_TOKENS, on_usage=lambda _u: None, timeout=180,
         ),
+        *_audit_warmups(claude_agents),
         return_exceptions=True,
     )
     for e in results:
         if isinstance(e, Exception):  # 예열 실패는 서비스에 영향이 없다
             print(f"문서 검토 예열 실패, 건너뜀: {brief(e)}")
+
+
+# 16×16 흰 PNG — 영수증 스키마를 이미지 입력과 같은 설정으로 예열한다
+_BLANK_PNG = (
+    "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFElEQVR42mP4TyJgGNUwqmH4agAAr639H23ooMoAAAAASUVORK5CYII="
+)
+
+
+def _audit_warmups(claude_agents) -> list:
+    """정기감사 대비(app/auditkit/ai.py)의 두 스키마도 실제 호출과 같은 설정으로 써 둔다."""
+    from app.auditkit import ai
+
+    image = [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": _BLANK_PNG}},
+             {"type": "text", "text": "이 영수증의 결제 금액·거래일·상호를 옮겨 적어 주세요."}]
+    return [
+        claude_agents.structured(ai.RECEIPT_SYSTEM, image, ai.ReceiptRead, max_tokens=400, on_usage=lambda _u: None,
+                                 timeout=180, think=False),
+        claude_agents.structured(ai.CONTENT_SYSTEM, ai.content_prompt([{"name": "간식 나눔", "content": "간식을 나눠 줌"}]),
+                                 ai.ContentCheck, max_tokens=3000, on_usage=lambda _u: None, timeout=180, think=False),
+    ]
 
 
 def merge(findings: list[Finding]) -> list[Finding]:

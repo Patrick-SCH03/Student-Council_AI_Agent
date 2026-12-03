@@ -10,7 +10,6 @@ import { useAuth } from "@/components/auth/AuthProvider";
 import { Spinner } from "@/components/chat/parts";
 import { Area, Form, INPUT, Output } from "@/components/form/Fields";
 import SaveButton from "@/components/workspace/SaveButton";
-import ContributeCheck from "@/components/contrib/ContributeCheck";
 import { docName, word } from "@/lib/office/download";
 import { minutesBlocks } from "@/lib/office/forms";
 import { MAX_CHARS, MIN_CHARS, type MinutesResult, minutesChecks, organizeMinutes, todoTopic } from "@/lib/minutes";
@@ -82,6 +81,7 @@ function MinutesSheet({ result }: { result: MinutesResult }) {
           {m.next_agenda.join(" · ")}
         </p>
       )}
+      <p className="text-[12px] text-slate-500 print:hidden">AI가 정리한 초안이에요. 내용을 확인하고 고쳐서 써요.</p>
     </div>
   );
 }
@@ -90,7 +90,6 @@ export default function MinutesForm({ org = "" }: { org?: string }) {
   const { user } = useAuth();
   const [text, setText] = useState("");
   const [date, setDate] = useState("");
-  const [contribute, setContribute] = useState(true); // 기본 허락(운영자 결정 2026-11-28), 해제 가능
   const [state, setState] = useState<{ name: "idle" | "busy"; error?: string } | { name: "done"; result: MinutesResult }>({ name: "idle" });
   const run = useRef(0);
 
@@ -118,7 +117,7 @@ export default function MinutesForm({ org = "" }: { org?: string }) {
     const id = ++run.current;
     setState({ name: "busy" });
     try {
-      const result = await organizeMinutes(text, date || null, contribute);
+      const result = await organizeMinutes(text, date || null);
       if (id === run.current) setState({ name: "done", result });
     } catch (e) {
       if (id === run.current) setState({ name: "idle", error: e instanceof Error ? e.message : "정리하지 못했어요." });
@@ -142,9 +141,6 @@ export default function MinutesForm({ org = "" }: { org?: string }) {
           onChange={(v) => setText(v.slice(0, MAX_CHARS))}
         />
       </Form>
-      <div className="mt-3 print:hidden">
-        <ContributeCheck checked={contribute} onChange={setContribute} />
-      </div>
       <div className="mt-4 flex flex-wrap items-center justify-end gap-3 print:hidden">
         {state.name === "idle" && state.error && <p className="text-[14px] font-semibold text-rose-600">{state.error}</p>}
         <button type="button" disabled={tooShort || state.name === "busy"} onClick={submit} className={`${BTN_MD} ${BTN_PRIMARY}`}>

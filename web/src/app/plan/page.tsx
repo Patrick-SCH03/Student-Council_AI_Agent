@@ -11,7 +11,6 @@ import { useAuth } from "@/components/auth/AuthProvider";
 import { Spinner } from "@/components/chat/parts";
 import { Area, DateField, FileButton, Form, INPUT, Num, Text } from "@/components/form/Fields";
 import { FindingSections, type NotesState } from "@/components/review/Report";
-import ContributeCheck from "@/components/contrib/ContributeCheck";
 import PageHeader from "@/components/shell/PageHeader";
 import SaveButton from "@/components/workspace/SaveButton";
 import { word } from "@/lib/office/download";
@@ -106,15 +105,11 @@ function PlanForm({
   onChange,
   onSubmit,
   error,
-  contribute,
-  onContribute,
 }: {
   input: PlanInput;
   onChange: React.Dispatch<React.SetStateAction<PlanInput>>;
   onSubmit: () => void;
   error: string | null;
-  contribute: boolean;
-  onContribute: (v: boolean) => void;
 }) {
   // 함수형 갱신: AI 초안이 도착하는 사이 다른 칸을 고쳐도 덮어쓰지 않는다
   const set = (patch: Partial<PlanInput>) => onChange((prev) => ({ ...prev, ...patch }));
@@ -170,9 +165,6 @@ function PlanForm({
         <DateField label="인준 회의일 (선택)" value={input.meeting_date} onChange={(meeting_date) => set({ meeting_date })} />
         <Text label="대수 (선택)" maxLength={20} value={input.term} placeholder="제43대" onChange={(term) => set({ term })} />
       </Form>
-      <div className="mt-3">
-        <ContributeCheck checked={contribute} onChange={onContribute} />
-      </div>
       <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
         {(error || problem) && (
           <p className={`text-[14px] font-semibold ${error || input.title ? "text-rose-600" : "text-slate-500"}`}>{error || problem}</p>
@@ -416,7 +408,7 @@ function Result({
       <FindingSections findings={result.findings} notes={notes.notes} notesState={notes.state} onRefreshNotes={onRefreshNotes} />
 
       <div className="mt-7 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-5">
-        <p className="text-[12px] text-slate-500">단가는 어림값이에요. 견적을 받아 고쳐 주세요.</p>
+        <p className="text-[12px] text-slate-500">AI가 쓴 초안이에요. 단가는 어림값이니 견적을 받아 고쳐 주세요.</p>
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={onReset} className={`${BTN_MD} ${BTN_SECONDARY}`}>
             개요 고치기
@@ -444,7 +436,6 @@ export default function PlanPage() {
   const { user } = useAuth();
   const owner = user ? user.email : null;
   const [input, setInput] = useState<PlanInput>(EMPTY);
-  const [contribute, setContribute] = useState(true); // 기본 허락(운영자 결정 2026-11-28), 해제 가능
   const [step, setStep] = useState<Step>({ name: "form", error: null });
   const [notes, setNotes] = useState<Notes>({ state: "loading", notes: [] });
   // 이전 초안의 늦게 온 응답이 새 화면을 덮지 않게
@@ -467,7 +458,7 @@ export default function PlanPage() {
     const id = ++run.current;
     setStep({ name: "writing" });
     try {
-      const result = await draftPlan(input, contribute);
+      const result = await draftPlan(input);
       if (owner) rememberProfile(owner, { org: input.org, term: input.term }); // 다음에 열 때 기구·대수를 미리 채운다
       if (id !== run.current) return;
       setStep({ name: "result", id, result });
@@ -511,14 +502,7 @@ export default function PlanPage() {
         {user === undefined && <div className="h-48 animate-pulse rounded-3xl bg-slate-100 motion-reduce:animate-none" />}
         {user === null && <LoginCard />}
         {user && step.name === "form" && (
-          <PlanForm
-            input={input}
-            onChange={setInput}
-            onSubmit={submit}
-            error={step.error}
-            contribute={contribute}
-            onContribute={setContribute}
-          />
+          <PlanForm input={input} onChange={setInput} onSubmit={submit} error={step.error} />
         )}
         {user && step.name === "writing" && (
           <div className={`flex flex-col items-center gap-3 px-6 py-12 text-center ${CARD}`} role="status">

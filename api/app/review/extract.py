@@ -7,8 +7,8 @@ from pypdf import PdfReader
 
 from app.privacy import tame
 from app.review.models import Finding
-from app.review.office import OfficeError, docx_text, hwp_text, hwpx_text
-from app.review.sheets import SheetTooLarge, check_workbook, workbook_text
+from app.review.office import OfficeError, docx_blocks, docx_text, hwp_blocks, hwp_text, hwpx_blocks, hwpx_text
+from app.review.sheets import SheetTooLarge, check_workbook, workbook_grid, workbook_text
 
 MAX_BYTES = 15 * 1024 * 1024
 MAX_PAGES = 60
@@ -86,3 +86,48 @@ def extract_file(filename: str, data: bytes) -> Extracted:
     if len(text.replace("\n", "").strip()) < 30:
         raise UnsupportedFile("글자를 읽지 못했어요. 스캔한 이미지 PDF라면 한글·워드에서 PDF로 다시 저장해 올려 주세요.")
     return Extracted(kind=kind, text=text[:MAX_TEXT], pages=pages, findings=findings)
+
+
+# ---------------------------------------------------------------- 표 격자 (정기감사 양식·정산서·출납부)
+_BLOCKS = {"hwp": hwp_blocks, "hwpx": hwpx_blocks, "docx": docx_blocks}
+MAX_GRID_TEXT = 400_000  # 문서 격자 글자 수 상한 — 넘으면 뒤를 버리고 truncated
+MAX_GRID_BLOCKS = 60_000
+
+
+def extract_grid(filename: str, data: bytes) -> dict:
+    """한글·워드 → {"kind", "blocks", "truncated"}, 엑셀 → {"kind", "sheets", "truncated", "findings"}.
+
+    PDF는 표 칸을 가를 수 없어 받지 않는다 — 양식 점검은 칸 단위로 글자를 비교한다.
+    """
+    if not data:
+        raise UnsupportedFile("빈 파일이에요.")
+    if len(data) > MAX_BYTES:
+        raise UnsupportedFile("파일이 너무 커요. 15MB 이하로 올려 주세요.")
+    kind = _kind(filename, data)
+    if kind == "pdf":
+        raise UnsupportedFile("PDF는 표 칸을 나눠 읽지 못해요. 한글(.hwp·.hwpx)·워드·엑셀 원본으로 올려 주세요.")
+    try:
+        if kind == "xlsx":
+            grid = workbook_grid(data)
+            return {"kind": kind, **grid, "findings": [f.model_dump() for f in check_workbook(data)]}
+        blocks, size, out, truncated = _BLOCKS[kind](data), 0, [], False
+        for block in blocks:
+            if "p" in block:
+                block = {"p": tame(block["p"])}
+                size += len(block["p"])
+            else:
+                block = {"t": [[c, r, cs, rs, tame(t)] for c, r, cs, rs, t in block["t"]]}
+                size += sum(len(c[4]) + 1 for c in block["t"])
+            if size > MAX_GRID_TEXT or len(out) >= MAX_GRID_BLOCKS:
+                truncated = True
+                break
+            out.append(block)
+        return {"kind": kind, "blocks": out, "truncated": truncated}
+    except UnsupportedFile:
+        raise
+    except (OfficeError, SheetTooLarge) as e:
+        raise UnsupportedFile(str(e)) from e
+    except (MemoryError, RecursionError):
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise UnsupportedFile("파일을 열지 못했어요. 암호가 걸려 있거나 손상된 파일인지 확인해 주세요.") from e

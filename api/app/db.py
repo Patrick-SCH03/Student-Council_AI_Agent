@@ -94,6 +94,15 @@ CREATE TABLE IF NOT EXISTS contributions (
     name_keys   TEXT NOT NULL DEFAULT '[]'  -- 처음 저장 때 찾은 이름의 해시 — 나중에 붙는 고친 값에서도 같은 이름을 가린다
 );
 CREATE INDEX IF NOT EXISTS idx_contributions_user ON contributions(user_id);
+CREATE TABLE IF NOT EXISTS finding_stats (
+    -- 점검 결과 종류별 건수 (내용·파일·계정 없음) — 어떤 점검이 많이 나오는지 보고 규칙·안내를 고친다 (동의 없이 처리, 방침 1번)
+    day    TEXT NOT NULL,  -- 한국 날짜
+    route  TEXT NOT NULL,
+    code   TEXT NOT NULL,
+    level  TEXT NOT NULL DEFAULT '',
+    n      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, route, code, level)
+);
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash  TEXT PRIMARY KEY,
     user_id     INTEGER NOT NULL REFERENCES users(id),
@@ -140,6 +149,9 @@ def _connect() -> sqlite3.Connection:
         "ALTER TABLE contributions ADD COLUMN name_keys TEXT NOT NULL DEFAULT '[]'",
         # 관리자가 이용을 막은 계정 (막힌 동안 로그인·세션이 통하지 않는다)
         "ALTER TABLE users ADD COLUMN blocked_at TEXT",
+        # 서비스 개선 선택 동의: 동의한 문구 버전(없으면 동의 안 함)과 처음 물어본 시각 (12-03 — 폼마다 묻던 것을 계정에 한 번)
+        "ALTER TABLE users ADD COLUMN contribute_consent TEXT",
+        "ALTER TABLE users ADD COLUMN contribute_asked_at TEXT",
     ):
         try:
             conn.execute(stmt)
@@ -658,6 +670,7 @@ def purge_old(days: int) -> dict[str, int]:
         removed["contributions"] = conn.execute(
             "DELETE FROM contributions WHERE datetime(created_at) < datetime('now', ?)", (cutoff,)
         ).rowcount
+        removed["finding_stats"] = conn.execute("DELETE FROM finding_stats WHERE day < date('now', '+9 hours', ?)", (cutoff,)).rowcount
     return removed
 
 
@@ -707,7 +720,9 @@ def upsert_user(google_sub: str, email: str, name: str | None, role: str) -> dic
             "role = excluded.role, last_login_at = excluded.last_login_at",
             (google_sub, email, name, role, now, now),
         )
-        row = conn.execute("SELECT id, email, name, role, blocked_at FROM users WHERE google_sub = ?", (google_sub,)).fetchone()
+        row = conn.execute(
+            "SELECT id, email, name, role, blocked_at, contribute_consent, contribute_asked_at FROM users WHERE google_sub = ?", (google_sub,)
+        ).fetchone()
     return dict(row)
 
 
@@ -723,7 +738,7 @@ def get_session_user(token_hash: str) -> dict | None:
     """유효한(폐기·만료되지 않은) 세션의 사용자. 없으면 None."""
     with _connect() as conn:
         row = conn.execute(
-            "SELECT u.id, u.email, u.name, u.role FROM sessions s JOIN users u ON u.id = s.user_id "
+            "SELECT u.id, u.google_sub, u.email, u.name, u.role, u.contribute_consent, u.contribute_asked_at FROM sessions s JOIN users u ON u.id = s.user_id "
             "WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND u.blocked_at IS NULL",
             (token_hash, _now()),
         ).fetchone()
@@ -822,16 +837,114 @@ def set_user_blocked(user_id: int, blocked: bool) -> bool:
     return ok
 
 
-def delete_user(user_id: int) -> bool:
-    """계정과 그 계정의 세션·문서 번호 대장·개선용 자료를 지운다. 지표는 남기되 계정과의 연결(visitor_id)을 끊는다."""
+def set_contribute(user_id: int, consent: str | None) -> None:
+    """서비스 개선 선택 동의를 바꾼다 (consent = 동의한 문구 버전, None = 동의 안 함). 물어본 시각도 남겨 다시 묻지 않는다."""
     with _connect() as conn:
-        if not conn.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone():
+        conn.execute("UPDATE users SET contribute_consent = ?, contribute_asked_at = ? WHERE id = ?", (consent, _now(), user_id))
+
+
+def _gone_key(google_sub: str) -> str:
+    """지운 계정의 오늘 이용 횟수를 잇는 열쇠 — 계정 번호를 알아볼 수 없게 바꾼 값(서버 열쇠 HMAC)."""
+    import hashlib
+    import hmac
+
+    from app.config import IP_HASH_SALT
+
+    return "gone:" + hmac.new(IP_HASH_SALT.encode(), google_sub.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def _unlink_old_gone(conn) -> None:
+    """지운 계정의 하루 한도 열쇠는 그날만 쓴다 — 지난 날짜 것은 연결을 끊는다 (기동·계정 삭제·재가입 때)."""
+    conn.execute(f"UPDATE metrics SET visitor_id = NULL WHERE visitor_id LIKE 'gone:%' AND NOT ({_TODAY})")
+
+
+def metric_key(google_sub: str | None, user_id: int) -> str:
+    """지표에 남길 계정 열쇠. 요청 도중 계정이 지워졌으면 같은 Google 계정의 새 계정(다시 가입) 또는 gone 열쇠로 —
+    지운 계정 번호로 남기면 연결이 끊기지 않고 한도에서도 빠진다 (리뷰 12-03 M3)."""
+    if not google_sub:
+        return f"user:{user_id}"
+    with _connect() as conn:
+        row = conn.execute("SELECT id FROM users WHERE google_sub = ?", (google_sub,)).fetchone()
+    return f"user:{row[0]}" if row else _gone_key(google_sub)
+
+
+def delete_user(user_id: int) -> bool:
+    """계정과 그 계정의 세션·문서 번호 대장·개선용 자료를 지운다. 지표는 남기되 계정과의 연결(visitor_id)을 끊는다.
+
+    오늘(한국 날짜) 지표만은 알아볼 수 없게 바꾼 계정 열쇠로 남겨, 지우고 다시 가입해 하루 한도를 새로 받지 못하게 한다
+    (리뷰 12-03 — 본인 삭제를 연 뒤 '삭제 → 재로그인'으로 유료 한도를 무한히 쓸 수 있었다). 다음 기동 때 연결을 끊는다.
+    """
+    with _connect() as conn:
+        row = conn.execute("SELECT google_sub FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
             return False
         for table in ("sessions", "ledger", "contributions"):
             conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
-        conn.execute("UPDATE metrics SET visitor_id = NULL WHERE visitor_id = ?", (f"user:{user_id}",))
+        key = f"user:{user_id}"
+        conn.execute(f"UPDATE metrics SET visitor_id = ? WHERE visitor_id = ? AND {_TODAY}", (_gone_key(row[0]), key))
+        conn.execute("UPDATE metrics SET visitor_id = NULL WHERE visitor_id = ?", (key,))
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        _unlink_old_gone(conn)
     return True
+
+
+def relink_deleted(google_sub: str, user_id: int) -> None:
+    """오늘 지운 같은 계정이 다시 로그인하면 오늘 이용 횟수를 새 계정에 다시 붙인다 (하루 한도용)."""
+    with _connect() as conn:
+        conn.execute(f"UPDATE metrics SET visitor_id = ? WHERE visitor_id = ? AND {_TODAY}", (f"user:{user_id}", _gone_key(google_sub)))
+        _unlink_old_gone(conn)
+
+
+_CODE = re.compile(r"[a-z0-9][a-z0-9_:.-]{0,59}")
+_LEVELS = frozenset({"위반 소지", "보완 필요", "확인 필요"})
+
+
+def record_findings(route: str, findings) -> None:
+    """점검 결과의 종류(code·level)만 날짜별로 센다. 제목·내용·계정은 남기지 않는다.
+
+    code는 서버 규칙 이름 꼴(영소문자·숫자·'-')만 — 화면이 되돌려 보낸 지적의 code는 임의 글일 수 있다(리뷰 12-03 M2).
+    통계라 실패해도(잠금 등) 요청은 그대로 끝낸다.
+    """
+    from collections import Counter
+
+    def pick(f, name):  # 모델 객체든 사전이든
+        return str((f.get(name) if isinstance(f, dict) else getattr(f, name, "")) or "")
+
+    try:
+        counts = Counter((pick(f, "code"), pick(f, "level")) for f in findings)
+        rows = [(route[:40], code, level, n) for (code, level), n in counts.items() if _CODE.fullmatch(code) and level in _LEVELS][:200]
+        if not rows:
+            return
+        with _connect() as conn:
+            conn.executemany(
+                "INSERT INTO finding_stats (day, route, code, level, n) VALUES (date('now', '+9 hours'), ?, ?, ?, ?) "
+                "ON CONFLICT(day, route, code, level) DO UPDATE SET n = n + excluded.n",
+                rows,
+            )
+    except Exception as e:  # noqa: BLE001
+        print(f"점검 종류 집계 실패, 건너뜀: {type(e).__name__}")
+
+
+def finding_stats(days: int = 30, limit: int = 40) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT route, code, level, SUM(n) AS n FROM finding_stats WHERE day >= date('now', '+9 hours', ?) "
+            "GROUP BY route, code, level ORDER BY n DESC LIMIT ?",
+            (f"-{max(days, 1) - 1} days", limit),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def tool_usage(days: int = 30) -> list[dict]:
+    """업무 도구(route 'review-*')별 사용·실패·시간·비용·사용한 계정 수 — 내용 없이 지표만."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT route, COUNT(*) AS uses, SUM(status != 'ok') AS errors, AVG(elapsed) AS avg_elapsed, "
+            "MAX(elapsed) AS max_elapsed, COALESCE(SUM(cost_usd), 0) AS cost_usd, COUNT(DISTINCT visitor_id) AS users "
+            "FROM metrics WHERE route LIKE 'review-%' AND datetime(ts) >= datetime('now', ?) GROUP BY route ORDER BY uses DESC",
+            (f"-{max(days, 1)} days",),
+        ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def purge_sessions(inactive_days: int) -> dict[str, int]:
@@ -853,19 +966,21 @@ def purge_sessions(inactive_days: int) -> dict[str, int]:
             conn.execute(f"DELETE FROM contributions WHERE user_id IN ({stale})", cutoff)
             # 이용 제한한 계정은 행만 남긴다 — 막힌 동안 로그인 시각이 멈춰 있어, 지우면 1년 뒤 제한이 저절로 풀린다(보안 점검 12-02)
             users = conn.execute(f"DELETE FROM users WHERE id IN ({stale}) AND blocked_at IS NULL", cutoff).rowcount
+        _unlink_old_gone(conn)
     return {"sessions": sessions, "users": users}
 
 
 # ---------------------------------------------------------------- 서비스 개선용 자료 (v3, 선택 동의)
 
-def add_contribution(user_id: int, kind: str, source: str, text: str, result: str, consent: str, name_keys: str = "[]") -> int:
+def add_contribution(user_id: int, kind: str, source: str, text: str, result: str, name_keys: str = "[]") -> int | None:
+    """계정이 지금 동의한 상태일 때만 넣는다 — 동의 문구 버전은 계정에 남은 값. 아니면 None (리뷰 12-03 M1·M3)."""
     with _connect() as conn:
         cur = conn.execute(
             "INSERT INTO contributions (user_id, kind, created_at, source, text, result, consent, name_keys) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (user_id, kind, _now(), source, text, result, consent, name_keys),
+            "SELECT id, ?, ?, ?, ?, ?, contribute_consent, ? FROM users WHERE id = ? AND contribute_consent IS NOT NULL",
+            (kind, _now(), source, text, result, name_keys, user_id),
         )
-        return int(cur.lastrowid)
+        return int(cur.lastrowid) if cur.rowcount else None
 
 
 def contribution_name_keys(contribution_id: int, user_id: int) -> str | None:
@@ -878,7 +993,9 @@ def contribution_name_keys(contribution_id: int, user_id: int) -> str | None:
 def set_contribution_correction(contribution_id: int, user_id: int, corrected: str) -> bool:
     with _connect() as conn:
         return conn.execute(
-            "UPDATE contributions SET corrected = ? WHERE id = ? AND user_id = ?", (corrected, contribution_id, user_id)
+            "UPDATE contributions SET corrected = ? WHERE id = ? AND user_id = ? "
+            "AND EXISTS (SELECT 1 FROM users WHERE id = ? AND contribute_consent IS NOT NULL)",
+            (corrected, contribution_id, user_id, user_id),
         ).rowcount > 0
 
 

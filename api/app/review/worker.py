@@ -25,12 +25,15 @@ def main() -> int:
     warnings.simplefilter("ignore")
     out = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)  # 라이브러리가 print해도 답(JSON)에 섞이지 않게
-    from app.review.extract import UnsupportedFile, extract_file
+    from app.review.extract import UnsupportedFile, extract_file, extract_grid
 
-    filename = json.loads(sys.stdin.buffer.readline())
+    head = json.loads(sys.stdin.buffer.readline())  # 이름(문자열) 또는 {"name", "mode": "grid"}
     try:
-        got = extract_file(filename, sys.stdin.buffer.read())
-        answer = {"kind": got.kind, "text": got.text, "pages": got.pages, "findings": [f.model_dump() for f in got.findings]}
+        if isinstance(head, dict) and head.get("mode") == "grid":
+            answer = extract_grid(str(head.get("name", "")), sys.stdin.buffer.read())
+        else:
+            got = extract_file(head, sys.stdin.buffer.read())
+            answer = {"kind": got.kind, "text": got.text, "pages": got.pages, "findings": [f.model_dump() for f in got.findings]}
     except UnsupportedFile as e:
         answer = {"error": str(e)}
     except (MemoryError, RecursionError):
