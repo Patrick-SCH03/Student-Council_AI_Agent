@@ -84,10 +84,11 @@ export async function listZip(blob: Bytes): Promise<ZipEntry[]> {
   return out;
 }
 
-export async function readZipEntry(blob: Bytes, e: ZipEntry): Promise<Uint8Array> {
+/** max: 풀 크기 상한 — 서버로 읽을 파일은 기본값, 제출용 zip에 그대로 옮길 때는 더 크게 */
+export async function readZipEntry(blob: Bytes, e: ZipEntry, max = MAX_ENTRY_BYTES): Promise<Uint8Array> {
   if (e.dir) throw new Error("폴더는 읽을 수 없어요.");
   if (e.encrypted) throw new Error("암호가 걸린 파일이라 읽지 못했어요.");
-  if (e.size > MAX_ENTRY_BYTES) throw new Error("파일이 너무 커요.");
+  if (e.size > max) throw new Error("파일이 너무 커요.");
   const head = await bytesOf(blob, e.offset, e.offset + 30);
   const hv = new DataView(head.buffer, head.byteOffset, head.byteLength);
   if (head.length < 30 || hv.getUint32(0, true) !== 0x04034b50) throw new Error("zip 안 파일을 읽지 못했어요.");

@@ -22,11 +22,12 @@ export default function MorePage() {
       </div>
 
       <ul className={`mt-4 ${LIST}`}>
-        {[PLAN, WRITE, CHECKLIST, AUDIT, INBOX].map((item) => (
+        {[PLAN, WRITE, AUDIT, CHECKLIST, INBOX].map((item) => (
           <li key={item.href}>
             <Link href={item.href} className={`${LIST_ROW} text-slate-800 hover:text-slate-950`}>
               <NavIcon path={item.icon} className="h-5 w-5 text-slate-500" />
               {item.label}
+              {item.badge && <span className="rounded-full bg-indigo-500 px-2 py-0.5 text-[10px] font-bold text-white">{item.badge}</span>}
               {item.soon && <SoonBadge />}
               <span aria-hidden className="ml-auto text-slate-300">
                 ›

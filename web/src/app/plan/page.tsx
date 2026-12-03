@@ -1,6 +1,6 @@
 "use client";
 
-// 기획 도우미: 사업 개요 → 총회 양식 초안(사업 계획서·예산운영 계획서) → 계산 점검·규정 메모.
+// 사업계획서 작성: 사업 개요 → 총회 양식 초안(사업 계획서·예산운영 계획서) → 계산 점검·규정 메모.
 // 예산표를 고치면 서버가 금액·예비비를 다시 계산하고 점검도 다시 한다(무료). 규정 메모(유료)는 다시 받기를 눌러야 갱신된다.
 
 import Link from "next/link";
@@ -287,7 +287,7 @@ function BudgetEditor({
                     href={{ pathname: "/checklist", query: { topic: evidence.checklist } }}
                     className="font-semibold text-indigo-600 hover:underline"
                   >
-                    법령 점검표 →
+                    관계 법령 점검 →
                   </Link>
                 )}
               </p>
@@ -497,7 +497,7 @@ export default function PlanPage() {
 
   return (
     <div className={PAGE}>
-      <PageHeader title="기획 도우미" desc="사업 개요를 적으면 총회 양식 초안을 쓰고, 예산과 규정을 바로 점검해요." />
+      <PageHeader title="사업계획서 작성" desc="사업 개요를 적으면 총회 양식 초안을 쓰고, 예산과 규정을 바로 점검해요." />
       <div className="mt-6">
         {user === undefined && <div className="h-48 animate-pulse rounded-3xl bg-slate-100 motion-reduce:animate-none" />}
         {user === null && <LoginCard />}

@@ -1,6 +1,6 @@
 "use client";
 
-// 문서 작성: 양식을 고르고 칸을 채우면 미리보기·검산·복사·인쇄. 이름·학번·서명 칸은 비워 두고 손으로 채운다.
+// 행정 서식 작성: 양식을 고르고 칸을 채우면 미리보기·검산·복사·인쇄. 이름·학번·서명 칸은 비워 두고 손으로 채운다.
 
 import { Fragment, useEffect, useState } from "react";
 
@@ -464,7 +464,7 @@ export default function WritePage() {
   const Active = (KINDS.find((k) => k.id === kind) ?? KINDS[0]).Form;
   const { user } = useAuth();
   const owner = user ? user.email : null;
-  // 기구 이름은 계정별로 이 브라우저에만 기억한다 (Word 문서 머리·파일 이름에 들어감). 기획 도우미에서 적은 기구도 같이 쓴다.
+  // 기구 이름은 계정별로 이 브라우저에만 기억한다 (Word 문서 머리·파일 이름에 들어감). 사업계획서 작성에서 적은 기구도 같이 쓴다.
   // 하이드레이션이 어긋나지 않게 마운트 후 읽고, 계정이 바뀌면 그 계정 값으로 바꾼다
   useEffect(() => {
     try {
@@ -478,7 +478,7 @@ export default function WritePage() {
   return (
     <div className={PAGE}>
       <div className="print:hidden">
-        <PageHeader title="문서 작성" desc="양식을 채우면 숫자를 검산하고 Word·엑셀 파일로 만들어요." />
+        <PageHeader title="행정 서식 작성" desc="양식을 채우면 숫자를 검산하고 Word·엑셀 파일로 만들어요." />
       </div>
       <RequireLogin>
         <div

@@ -72,7 +72,7 @@ export default function InboxPage() {
           <div className={`px-6 py-12 text-center ${CARD}`}>
             <p className="text-[16px] font-bold text-slate-950">아직 저장한 작업이 없어요</p>
             <p className="mt-1.5 text-[14px] text-slate-500">
-              기획 도우미·문서 검토·회의록 정리 결과에서 &lsquo;작업함에 저장&rsquo;을 눌러요.
+              사업계획서 작성·문서 검토·회의록 정리 결과에서 &lsquo;작업함에 저장&rsquo;을 눌러요.
             </p>
           </div>
         )}

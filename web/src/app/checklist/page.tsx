@@ -1,6 +1,6 @@
 "use client";
 
-// 법령 점검표: 주제를 고르고 항목을 하나씩 확인한다. 판정은 하지 않고, 확인할 점과 근거 조문을 보여 준다.
+// 관계 법령 점검: 주제를 고르고 항목을 하나씩 확인한다. 판정은 하지 않고, 확인할 점과 근거 조문을 보여 준다.
 
 import { useEffect, useState } from "react";
 
@@ -96,7 +96,7 @@ function ConsentMaker() {
 export default function ChecklistPage() {
   return (
     <div className={PAGE}>
-      <PageHeader title="법령 점검표" desc="학생회 사업에서 자주 걸리는 법령을 주제별로 확인해요." />
+      <PageHeader title="관계 법령 점검" desc="학생회 사업에서 자주 걸리는 법령을 주제별로 확인해요." />
       <RequireLogin>
         <ChecklistContent />
       </RequireLogin>

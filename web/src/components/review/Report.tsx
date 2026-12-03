@@ -120,7 +120,7 @@ function FindingItem({ f, onFix }: { f: Finding; onFix?: FixFn }) {
           href={{ pathname: "/checklist", query: { topic } }}
           className="mt-2 inline-block text-[13px] font-semibold text-indigo-600 hover:underline"
         >
-          법령 점검표 보기 →
+          관계 법령 점검 보기 →
         </Link>
       )}
       {onFix && <FixBox f={f} onFix={onFix} />}
@@ -130,7 +130,7 @@ function FindingItem({ f, onFix }: { f: Finding; onFix?: FixFn }) {
 
 export type NotesState = "loading" | "done" | "error" | "stale";
 
-/** 계산 점검 + 규정 메모 (문서 검토·기획 도우미 공통). stale은 고친 뒤 아직 메모를 다시 받지 않은 상태 */
+/** 계산 점검 + 규정 메모 (문서 검토·사업계획서 작성 공통). stale은 고친 뒤 아직 메모를 다시 받지 않은 상태 */
 export function FindingSections({
   findings,
   notes,
