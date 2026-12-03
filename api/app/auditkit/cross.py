@@ -104,10 +104,12 @@ def cross_check(body: CrossIn) -> list[Finding]:
     all_files = {f for folder in body.folders for f in folder.files}
     books = {b.number: b for b in (form.receipts if form else []) if b.number}
     # 번호 없는 사업 폴더는 한 건으로 묶는다 — 폴더마다 내면 원인 하나가 열 건이 됐다 (파일럿 12-03)
+    # 화면은 사업 폴더 꼴이 아닌 폴더 이름을 보내지 않는다(빈 이름) — 이름은 화면이 채운다 (리뷰 12-03 M4)
     unnumbered = [f.name for f in body.folders if f.number is None]
     if unnumbered:
+        shown = [n for n in unnumbered if n]
         out.append(_f("receipt-folder-format", "보완 필요", f"사업번호가 없는 영수증 폴더 {len(unnumbered)}개",
-                      f"{_listing(unnumbered)} — 사업별 폴더 이름은 ‘1 소프트웨어융합대학 여론조사’처럼 ‘사업번호 사업명’으로 적어요.", "영수증철"))
+                      (f"{_listing(shown)} — " if shown else "") + "사업별 폴더 이름은 ‘1 소프트웨어융합대학 여론조사’처럼 ‘사업번호 사업명’으로 적어요.", "영수증철"))
     if form and not form.receipts and (any(f.files for f in body.folders) or (settle and any(t.kind == "출금" for t in settle.txns))):
         out.append(_f("receipt-book-none", "확인 필요", "감사 자료 양식에서 영수증철 표를 찾지 못했어요",
                       "영수증 폴더·지출은 있는데 Ⅲ. 영수증철 표가 안 읽혔어요. 표 위에 ‘1. 사업명’을 두고, 머리줄을 ‘분류번호 | 구분 | 지출 금액’으로 적었는지 봐요."))

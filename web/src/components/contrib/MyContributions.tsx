@@ -46,7 +46,7 @@ export default function MyContributions() {
             [선택] 서비스 개선에 쓰도록 허락
           </p>
           <p className="mt-1 text-[13px] leading-relaxed text-slate-500">
-            <ConsentText />
+            <ConsentText short={on} />
           </p>
         </div>
         <button
@@ -65,7 +65,7 @@ export default function MyContributions() {
       </div>
       {!!count && (
         <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-slate-100 pt-3">
-          <p className="flex-1">허락한 자료 {count}건이 가명 처리돼 보관돼 있어요.</p>
+          <p className="flex-1">보관된 자료 {count}건</p>
           <button
             type="button"
             onClick={async () => {

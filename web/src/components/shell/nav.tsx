@@ -27,11 +27,12 @@ export const icons = {
 
 export const HOME: NavItem = { href: "/", label: "홈", icon: icons.home };
 export const ASK: NavItem = { href: "/ask", label: "규정 질문", icon: icons.ask };
-export const REVIEW: NavItem = { href: "/review", label: "문서 검토", icon: icons.review };
-export const CHECKLIST: NavItem = { href: "/checklist", label: "법령 점검표", icon: icons.checklist };
-export const AUDIT: NavItem = { href: "/audit", label: "정기감사 대비", icon: icons.audit }; // 2026-12-03 오픈
-export const WRITE: NavItem = { href: "/write", label: "문서 작성", icon: icons.write };
-export const PLAN: NavItem = { href: "/plan", label: "기획 도우미", icon: icons.plan, badge: "NEW" };
+// 홈·규정 질문을 뺀 업무 도구는 모두 NEW (2026-12-03 사용자 결정)
+export const REVIEW: NavItem = { href: "/review", label: "문서 검토", icon: icons.review, badge: "NEW" };
+export const CHECKLIST: NavItem = { href: "/checklist", label: "관계 법령 점검", icon: icons.checklist, badge: "NEW" };
+export const AUDIT: NavItem = { href: "/audit", label: "정기감사 대비", icon: icons.audit, badge: "NEW" }; // 2026-12-03 오픈
+export const WRITE: NavItem = { href: "/write", label: "행정 서식 작성", icon: icons.write, badge: "NEW" };
+export const PLAN: NavItem = { href: "/plan", label: "사업계획서 작성", icon: icons.plan, badge: "NEW" };
 
 export const INBOX: NavItem = { href: "/inbox", label: "내 작업함", icon: icons.inbox };
 
@@ -42,7 +43,7 @@ export const ADMIN: NavItem = { href: "/stats", label: "관리자 패널", icon:
 export const SECONDARY: NavItem[] = [INBOX];
 
 /** 데스크톱 사이드바 주 메뉴 */
-export const SIDEBAR: NavItem[] = [HOME, ASK, PLAN, REVIEW, WRITE, CHECKLIST, AUDIT];
+export const SIDEBAR: NavItem[] = [HOME, ASK, PLAN, REVIEW, WRITE, AUDIT, CHECKLIST];
 
 /** 모바일 하단 탭 (2026-11-28 확정: 4개, 점검표·작업함은 더보기 안) */
 export const TABS: NavItem[] = [HOME, ASK, { ...REVIEW, badge: undefined }, { href: "/more", label: "더보기", icon: icons.more }];

@@ -10,12 +10,16 @@ import { useState } from "react";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { BTN_MD, BTN_SECONDARY } from "@/lib/ui";
 
-/** 무엇을 허락하는지 — 묻는 카드와 내 작업함 스위치가 같은 글을 쓴다 */
-export function ConsentText() {
+/**
+ * 무엇을 허락하는지. 허락을 받는 자리(묻는 카드, 꺼진 스위치)는 제15조② 네 가지(목적·항목·기간·거부권)와
+ * 범위·철회를 짧게 모두 담고, 이미 켠 스위치(short)는 한 줄만 둔다 — 자세한 것은 방침 (12-03 사용자: 글이 너무 많음)
+ */
+export function ConsentText({ short = false }: { short?: boolean }) {
   return (
     <>
-      문서 검토·기획 도우미·회의록 정리에 넣은 글과 결과를 서비스 개선(문서 읽기·점검 규칙 확인)에 쓰도록 허락해요. 이름·학번·연락처는
-      가린 뒤 1년 보관하고, 내 작업함에서 언제든 끄거나 지울 수 있어요. 허락하지 않아도 모든 기능을 똑같이 써요.{" "}
+      {short
+        ? "넣은 글과 결과를 개인정보를 가려 1년 보관하고 점검 개선에 써요."
+        : "문서 검토·사업계획서 작성·회의록 정리에 넣은 글과 결과를 개인정보를 가려 1년 보관하고 점검 개선에 써요. 허락하지 않아도 모든 기능을 똑같이 쓰고, 내 작업함에서 언제든 꺼요."}{" "}
       <Link href="/privacy" className="font-semibold text-indigo-600 hover:underline">
         자세히
       </Link>
