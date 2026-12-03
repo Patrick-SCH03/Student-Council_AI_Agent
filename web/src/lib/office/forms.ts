@@ -3,13 +3,32 @@
 // 손으로 채울 칸은 줄 높이를 두어 A4 한 쪽이 비어 보이지 않게 한다.
 
 import type { Minutes } from "../minutes-model.ts";
-import type { AppointInput, ChangeInput, IncidentInput, LetterInput, PaymentInput } from "../writer.ts";
-import { josa, won } from "../format.ts";
+import type { AppointInput, AppointRow, ChangeInput, IncidentInput, LetterInput, PaymentInput } from "../writer.ts";
+import { won } from "../format.ts";
 import { changeNumbers, headOf, reserveUse, rowsTotal } from "../writer.ts";
-import { type Block, type Cell, PAGE_BODY, type TocItem, cell, fields, fillGap, labelTable, roughHeight, table } from "./blocks.ts";
+import {
+  ASM,
+  type Block,
+  type Cell,
+  CONTENT_WIDTH,
+  type OrderRow,
+  PAGE_BODY,
+  type TableBlock,
+  type TocItem,
+  cell,
+  fillGap,
+  isNoticeLine,
+  labelTable,
+  letterFill,
+  officialDate,
+  roughHeight,
+  table,
+  wrapLines,
+} from "./blocks.ts";
 
 const blankDate = "20    .     .     .";
-const dotDate = (iso: string) => (iso ? `${iso.replaceAll("-", ". ")}.` : blankDate);
+/** 공문서 날짜 '2026. 9. 2.' (빈 값은 손으로 쓸 자리) */
+const dotDate = officialDate;
 
 const withSchool = (s: string) => (s.startsWith("인하대학교") ? s : `인하대학교 ${s}`);
 /** 문서 머리(인하대 마크 + 기관명). 기구 이름을 안 적었으면 '인하대학교'만 */
@@ -126,92 +145,131 @@ export function letterParagraphs(body: string): string[] {
     .split(/\r?\n\s*\r?\n/)
     .map((p) => p.trim())
     .filter(Boolean);
-  return ["우리 학교의 무궁한 발전을 기원합니다.", ...(parts.length ? parts : ["○○에 관하여 아래와 같이 요청드립니다."])].map(
-    (p, i) => `${i + 1}. ${p}`,
-  );
+  // '- 아 래 -'로 시작하는 문단은 번호 없이 앞 문단에 붙인다 (기안문: 2. … 아래와 같이 …\n- 아 래 -\n가. …)
+  const merged: string[] = [];
+  for (const p of parts.length ? parts : ["○○에 관하여 아래와 같이 요청드립니다."]) {
+    if (isNoticeLine(p.split("\n")[0]) && merged.length) merged[merged.length - 1] += `\n\n${p}`;
+    else merged.push(p);
+  }
+  return ["우리 학교의 무궁한 발전을 기원합니다.", ...merged].map((p, i) => `${i + 1}. ${p}`);
 }
 
-/** 공문 — 인하대학교 총학생회 발신공문 양식(행정 기안문 꼴):
- *  마크·기관명 → 수신자·(경유)·참조·제목 → 가로줄 → 1. 2. … → 붙임 … 끝. → 발신 명의 → (쪽 아래) 기안자·결재권자 → 협조 → 시행·접수 → 연락처 */
+/** '수석집행국장 홍길동' → 직위·이름 (한 낱말이면 직위만) */
+export function splitTitle(text: string): { title: string; name: string } {
+  const s = text.trim().replace(/\s+/g, " ");
+  const at = s.lastIndexOf(" ");
+  return at < 0 ? { title: s, name: "" } : { title: s.slice(0, at), name: s.slice(at + 1) };
+}
+
+/** 발신 명의(○○학과 학생회장 권한대행)에서 결재권자 직위(학생회장 권한대행)만 */
+export function approverTitle(from: string): string {
+  const s = from.trim().replace(/^인하대학교\s*/, "");
+  const acting = /\s*(권한|직무)\s*대행$/.exec(s);
+  const role = (acting ? s.slice(0, acting.index) : s).split(/\s+/).at(-1) || "결재권자";
+  return acting ? `${role} ${acting[1]}대행` : role;
+}
+
+/** 수신이 여럿('A, B' 또는 줄마다)이면 머리는 '수신자 참조', 목록은 발신 명의 아래로 (행정 기안문 작성법) */
+export function recipientsOf(to: string): string[] {
+  // 괄호 안 쉼표('총장(학생지원처장, 팀장)')는 한 수신자다
+  const list: string[] = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of to) {
+    if ("(（[".includes(ch)) depth++;
+    else if (")）]".includes(ch)) depth = Math.max(0, depth - 1);
+    if (depth === 0 && (ch === "\n" || ch === "," || ch === "，" || ch === "、")) {
+      list.push(cur);
+      cur = "";
+    } else cur += ch;
+  }
+  list.push(cur);
+  const out = list.map((s) => s.trim()).filter(Boolean);
+  return out.length > 1 ? out : [];
+}
+
+/** 마지막 줄 끝에 '  끝.' (이미 있으면 그대로) */
+const withEnd = (text: string) => (/끝\.\s*$/.test(text) ? text : `${text.replace(/\s+$/, "")}  끝.`);
+
+/** 공문 — 행정업무규정 시행규칙 별지 제1호서식(기안문) · 인하대학교 총학생회 발신공문 칸 배치 */
 export function letterBlocks(l: LetterInput): Block[] {
   const attachments = l.attachments
     .split(/\r?\n/)
     .map((a) => a.trim())
     .filter(Boolean);
-  const day = l.date ? `${l.date.replaceAll("-", ".")}.` : "20  .  .  .";
-  const head = fields(
-    [
-      ["수신자", l.to || "○○"],
-      ["(경유)", ""],
-      ["참조", l.cc.trim()],
-      ["제목", l.title || "○○"],
-    ],
-    11,
-  );
-  head.rows[3][1].bold = true;
-  const blocks: Block[] = [
-    masthead(orgOf(l.from)),
-    head,
-    { t: "rule" },
-    ...letterParagraphs(l.body).map((text): Block => ({ t: "para", text, hang: true })),
+  const paragraphs = letterParagraphs(l.body);
+  // 붙임이 하나면 번호 없이, 여럿이면 1. 2. — 끝 표시는 붙임 끝(붙임이 없으면 본문 끝)에
+  const listed = attachments.length > 1 ? attachments.map((a, i) => `${i + 1}. ${a}`) : attachments;
+  const last = paragraphs.length - 1;
+  if (listed.length) {
+    listed[listed.length - 1] = withEnd(listed[listed.length - 1]);
+    paragraphs[last] = paragraphs[last].replace(/\s*끝\.\s*$/, ""); // 끝 표시는 한 번만 — 붙임이 있으면 붙임 끝에
+  } else paragraphs[last] = withEnd(paragraphs[last]);
+  const from = l.from.trim() || "○○ 학생회장";
+  const recipients = recipientsOf(l.to);
+  const signers = [
+    l.drafter?.trim() ? splitTitle(l.drafter) : { title: "담당자", name: "" },
+    ...(l.reviewer?.trim() ? [splitTitle(l.reviewer)] : []),
+    { title: approverTitle(from), name: l.approver?.trim() ?? "" },
   ];
-  if (attachments.length) {
-    const list = attachments.map((a, i) => `${i + 1}. ${a}${i === attachments.length - 1 ? "  끝." : ""}`);
-    blocks.push(fields([["붙임", list.join("\n")]], 7));
-  } else {
-    blocks.push({ t: "para", text: "끝." });
-  }
-  const sender = withSchool(l.from.trim() || "○○ 학생회장");
-  const signer: Block = { t: "para", text: sender, big: true };
-  // 기안자·결재권자 / 협조 / 시행·접수를 두 칸으로 맞춘다
-  const sign = table(
-    [],
-    [
-      [l.drafter?.trim() || "[기안자 직위] [이름]", `${sender.replace(/^인하대학교\s*/, "")} [이름]`],
-      ["협조", ""],
-      [`시행 ${l.number || "○○-20  -0000"} (${day})`, "접수"],
-    ],
-    [50, 50],
-  );
-  const foot: Block[] = [
-    { t: "rule" },
-    { ...sign, plain: true, sep: "        " },
-    { t: "para", text: l.contact?.trim() || "우편 [우편번호] 주소 [주소] / [홈페이지]\n전화 [전화] 전송 / [이메일] / 공개", small: true },
-  ];
-  // 행정 기안문처럼 발신 명의는 아래 가로줄 바로 위, 기안자·시행·연락처는 쪽 맨 아래에 둔다
-  return [...blocks, fillGap(blocks, [signer, ...foot]), signer, ...foot];
+  const doc = {
+    t: "letter" as const,
+    org: withSchool(orgOf(from)),
+    to: recipients.length ? "수신자 참조" : l.to.trim() || "○○",
+    via: "",
+    cc: l.cc.trim(),
+    title: l.title.trim() || "○○",
+    paragraphs,
+    attachments: listed,
+    sender: withSchool(from),
+    recipients,
+    signers,
+    coop: l.coop?.trim() ?? "",
+    issue: `${l.number.trim() || "○○-20  -0000"} (${l.date ? officialDate(l.date) : "20  .  .  ."})`,
+    receipt: "",
+    post: l.post?.trim() ?? "",
+    address: l.address?.trim() ?? "",
+    web: l.web?.trim() ?? "",
+    tel: l.tel?.trim() ?? "",
+    fax: l.fax?.trim() ?? "",
+    email: l.email?.trim() ?? "",
+    open: l.open?.trim() || "공개",
+  };
+  return [{ ...doc, fill: letterFill(doc) }];
 }
 
-export function appointBlocks(a: AppointInput, org = ""): Block[] {
-  const rows = a.rows.filter((r) => r.role.trim() || r.name.trim());
-  const unit = a.org.trim() || org.trim();
-  const roster = table(
-    ["구분", "직책", "성명"],
-    (rows.length ? rows : [{ kind: "임명", role: "○○", name: "○○○" }]).map((r) => [
-      cell(r.kind, { align: "center" }),
-      cell(r.role || "○○", { align: "center" }),
-      cell(r.name || "○○○", { align: "center" }),
-    ]),
-    [20, 40, 40],
-  );
-  roster.rowLines = 1.4;
-  const top: Block[] = [
-    masthead(unit),
-    { t: "title", text: "사    령" },
-    { t: "para", text: `${josa(unit || "○○ 학생회", "은", "는")} 아래와 같이 임면하였음을 공고합니다.` },
-    { t: "gap" },
-    roster,
-    { t: "para", text: `효력 발생일 : ${dotDate(a.date)}`, align: "center" },
-  ];
-  const sign: Block[] = [
-    { t: "para", text: dotDate(a.date), align: "center" },
-    { t: "para", text: `${withSchool(a.head.trim() || headOf(unit) || "○○ 학생회장")}  (직인)`, big: true },
-  ];
-  // 남는 줄은 명의 위에 6줄까지만 둔다(쪽의 2/3쯤) — 명의가 쪽 맨 아래로 떨어져 가운데가 텅 비지 않게
-  const spare = fillGap(top, sign);
-  const lines = spare.t === "gap" ? (spare.lines ?? 1) : 1;
-  return [...top, { t: "gap", lines: Math.min(lines, 6) }, ...sign];
+/** 사령 한 쪽에 넣는 사람 수 — 총학생회 인사명령은 쪽마다 3~4명, 다섯까지는 줄 간격을 좁혀 넣는다 */
+const ORDER_PER_PAGE = 5;
+const ORDER_MARK: Record<AppointRow["kind"], { pre: string; post: string }> = {
+  임명: { pre: "任命", post: "" },
+  면직: { pre: "", post: "免職\n면직" },
+  사의수리: { pre: "", post: "辭意受理\n사의수리" },
+};
+
+/** 직책이 길면 소속과 직책을 두 줄로: '사무국 재무과장' → '사무국\n재무과장' (인사명령 표본 꼴) */
+export function orderRole(role: string): string {
+  const r = role.replace(/\s+/g, " ").trim();
+  const cut = r.lastIndexOf(" ");
+  return cut > 0 && [...r].length > 6 ? `${r.slice(0, cut)}\n${r.slice(cut + 1)}` : r;
 }
+
+/** 사령(辭令) — 인하대학교 총학생회 인사명령(2025-9) 꼴: 겹줄 테두리, '辭 令', 사람마다 학과·학년·성명·직책·任命/辭意受理, 날짜·명의 */
+export function appointBlocks(a: AppointInput, org = ""): Block[] {
+  const unit = a.org.trim() || org.trim();
+  const filled = a.rows.filter((r) => r.role.trim() || r.name.trim());
+  const people: OrderRow[] = (filled.length ? filled : [{ kind: "임명" as const, role: "○○", name: "○○○", dept: "", grade: "" }]).map((r) => ({
+    dept: (r.dept ?? "").trim(),
+    grade: gradeOf(r.grade ?? ""),
+    name: r.name.trim() || "○○○",
+    role: orderRole(r.role || "○○"),
+    ...ORDER_MARK[r.kind],
+  }));
+  const pages = Array.from({ length: Math.ceil(people.length / ORDER_PER_PAGE) }, (_, i) => people.slice(i * ORDER_PER_PAGE, (i + 1) * ORDER_PER_PAGE));
+  return [{ t: "order", title: "辭\u3000\u3000令", pages, date: dotDate(a.date), signer: withSchool(a.head.trim() || headOf(unit) || "○○ 학생회장") }];
+}
+
+/** '3' · '3학년' · '3 학년' → '3학년' (빈 값은 그대로) */
+export const gradeOf = (g: string) => (g.trim() ? `${g.replace(/\s*학년\s*$/, "").trim()}학년` : "");
 
 /** 회의록 — 한 쪽에 들어가게 촘촘히: 회의 정보는 네 칸 표(일시·장소, 참석·작성자를 한 줄씩), 안건 줄은 내용만큼, 확인 서명은 맨 아래 */
 export function minutesBlocks(m: Minutes, org = ""): Block[] {
@@ -294,30 +352,60 @@ export function planFileName(req: PlanDocReq): string {
 }
 
 const todayIso = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" });
-const coverDate = (iso: string) => iso.replaceAll("-", ". ");
+const coverDate = officialDate;
+/** 표지 문서 이름 — 26pt 한 줄(19자)에 들면 한 줄, 넘치면 사업명과 '사업안 및 예산안'을 나눠 사업명이 중간에서 끊기지 않게 */
+export function coverTitle(title: string): string[] {
+  const one = `「${title.trim()}」 사업안 및 예산안`;
+  return [...one].length <= 19 ? [one] : [`「${title.trim()}」`, "사업안 및 예산안"];
+}
 
 // 어림 높이(roughHeight)는 표 글을 11pt 줄로 세는데 총회 자료 꼴 표 글은 10pt라 이미 넉넉하다 — 더 키우면 목차 쪽이 한 쪽씩 밀린다(교차 리뷰 72개 모의 기획서)
 const heightOf = (blocks: Block[]) => roughHeight(blocks);
 const pagesOf = (blocks: Block[]) => Math.max(1, Math.ceil(heightOf(blocks) / PAGE_BODY));
 
-/** 세부 사업 계획서: 사업명을 표 첫 줄(회색, 가운데)로 올리고 이름 칸을 회색으로, 남는 자리는 '사업내용' 칸을 늘려 쪽 끝까지 채운다(표본 꼴) */
+/** 이름 칸 + 내용 칸 표(머리 없음, 첫 칸 굵게)인지 — 너비를 문서 전체에서 같게 맞춘다 */
+const isLabelTable = (b: Block): b is TableBlock => b.t === "table" && !b.header.length && b.widths.length === 2 && b.rows.every((r) => r.length === 2 && !!r[0].bold);
+
+/** 총회 자료 꼴로 그린 표의 높이(twip) — docx.ts와 같은 잰 값(ASM)으로 센다. 칸 안 표도 센다 */
+function asmTableHeight(t: TableBlock, width: number): number {
+  const cols = t.widths.map((w) => (w / (t.widths.reduce((a, b) => a + b, 0) || 1)) * width);
+  const rowOf = (row: Cell[], min: number) => {
+    let col = 0;
+    let tallest = min;
+    for (const c of row) {
+      const w = cols.slice(col, col + (c.span ?? 1)).reduce((a, b) => a + b, 0);
+      col += c.span ?? 1;
+      const inner = c.table ? asmTableHeight(c.table, w - 240) + 200 + 20 : wrapLines(c.text, w - 280) * ASM.line + ASM.pad;
+      tallest = Math.max(tallest, inner);
+    }
+    return tallest;
+  };
+  const min = width < CONTENT_WIDTH * 0.9 ? ASM.innerRow : ASM.rowMin;
+  return (t.header.length ? rowOf(t.header.map((h) => cell(h)), min) : 0) + t.rows.reduce((h, r) => h + rowOf(r, min), 0);
+}
+
+/** 세부 사업 계획서: 사업명을 표 첫 줄(회색, 가운데)로 올리고 이름 칸을 회색으로, 남는 자리는 '사업내용' 칸을 늘려 쪽 끝까지 채운다(표본 꼴).
+ *  넘치면 늘리지 않는다 — 긴 글 줄은 Word에서 쪽을 넘겨 이어진다 */
 function detailPage(seg: Block[]): Block[] {
   const i = seg.findIndex((b, k) => b.t === "para" && seg[k + 1]?.t === "table" && !(seg[k + 1] as { header: string[] }).header.length);
   if (i < 0) return seg;
   const title = seg[i] as Extract<Block, { t: "para" }>;
   const src = seg[i + 1] as Extract<Block, { t: "table" }>;
   const rows: Cell[][] = [
-    [cell(title.text, { span: 2, shade: true, align: "center" })],
+    [cell(title.text, { span: 2, shade: true, align: "center", bold: true })],
     ...src.rows.map(([label, ...rest]) => [{ ...label, shade: true, bold: true, align: "center" as const }, ...rest]),
   ];
-  const merged = { ...src, widths: [19, 81], rows };
+  const merged = { ...src, widths: [ASM.labelPct, 100 - ASM.labelPct], rows };
   const head = seg.slice(0, i);
-  const left = PAGE_BODY - heightOf([...head, merged]);
+  // 머리('2. 세부 사업 계획서' 15pt + 아래 여백) + 표
+  const used = head.length * 650 + asmTableHeight(merged, CONTENT_WIDTH);
+  const left = PAGE_BODY - used - ASM.line * 3; // 세 줄은 Word·한글과 어림의 차이 여유
   const k = rows.findIndex((r) => r[0].text === "사업내용");
-  if (k > 0 && left > 0) {
+  if (k > 0 && left > ASM.line) {
     const body = rows[k][1];
-    const now = body.text.split("\n").length;
-    rows[k] = [rows[k][0], { ...body, lines: now + Math.floor(left / 330) - 3 }]; // 세 줄은 Word와 어림의 차이 여유
+    const want = wrapLines(body.text, CONTENT_WIDTH * (1 - ASM.labelPct / 100) - 280) * ASM.line + ASM.pad + left;
+    // docx 행 높이 = lines × 330 + 160 (blocks.LINE) — 원하는 높이가 되는 줄 수
+    rows[k] = [rows[k][0], { ...body, lines: Math.floor((want - 160) / 330) }];
   }
   return [...head, merged, ...seg.slice(i + 2)];
 }
@@ -331,7 +419,8 @@ export function planDocBlocks(req: PlanDocReq, blocks: Block[], today = todayIso
   // 서버가 옛 모양(나눌 곳이 없음)이면 나누지 않고 한 덩어리로 둔다
   const marks = cuts.every((c) => c > 0) && cuts[0] < cuts[1] && cuts[1] < cuts[2] ? cuts : [];
   const raw = [0, ...marks, blocks.length].slice(0, -1).map((from, k, all) => blocks.slice(from, k + 1 < all.length ? all[k + 1] : blocks.length));
-  const segs = marks.length ? raw.map((seg, k) => (k === 1 ? detailPage(seg) : seg)) : raw;
+  const even = (seg: Block[]) => seg.map((b) => (isLabelTable(b) ? { ...b, widths: [ASM.labelPct, 100 - ASM.labelPct] } : b));
+  const segs = (marks.length ? raw.map((seg, k) => (k === 1 ? detailPage(seg) : seg)) : raw).map(even);
 
   const orgChart: Block[] = [
     { t: "heading", text: "Ⅰ. 기구표" },
@@ -360,7 +449,7 @@ export function planDocBlocks(req: PlanDocReq, blocks: Block[], today = todayIso
     {
       t: "cover",
       org,
-      lines: [meeting, `(${org} 「${req.title.trim()}」 사업안 및 예산안)`],
+      lines: [meeting, ...coverTitle(req.title)],
       signer: [req.term?.trim(), org].filter(Boolean).join(" "),
       date: coverDate(today),
     },

@@ -74,10 +74,8 @@ export async function deleteAccount(): Promise<void> {
   if (!res.ok) throw new Error(await errorDetail(res, "계정을 지우지 못했어요. 잠시 후 다시 시도해 주세요."));
 }
 
-/** 이 브라우저에 남은 그 계정의 작업함·기구 정보·감사 폴더 양식을 지운다 */
-export function forgetLocal(email: string, store: Pick<Storage, "removeItem"> | null): void {
-  for (const prefix of ["workspace", "profile", "audit-kit"]) store?.removeItem(`${prefix}:${email}`);
-}
+/** 이 브라우저에 남은 그 계정의 작업함·기구 정보·공문 연락처·감사 폴더 양식을 지운다 (목록은 profile.ts — 단위 테스트가 바로 본다) */
+export { forgetLocal } from "./profile";
 
 /** 이름 첫 글자(없으면 이메일 첫 글자) — 계정 동그라미에 쓴다 */
 export function initial(user: User): string {

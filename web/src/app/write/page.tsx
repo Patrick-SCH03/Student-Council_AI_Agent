@@ -13,7 +13,7 @@ import { useAuth } from "@/components/auth/AuthProvider";
 import PageHeader from "@/components/shell/PageHeader";
 import LedgerPanel from "@/components/write/LedgerPanel";
 import MinutesForm from "@/components/write/MinutesForm";
-import { loadProfile, setProfileOrg } from "@/lib/profile";
+import { loadLetterhead, loadProfile, rememberLetterhead, setProfileOrg } from "@/lib/profile";
 import { parseWon } from "@/lib/review-model";
 import { type ProjectSummary, parseBudgets, parseSpends, settle, settleIssues, settleTsv } from "@/lib/settle";
 import { BTN_GHOST, BTN_SM, PAGE } from "@/lib/ui";
@@ -28,6 +28,8 @@ import {
   type IncidentInput,
   type ItemRow,
   type LetterInput,
+  type Letterhead,
+  OPEN_KINDS,
   type PaymentInput,
   changeChecks,
   changeText,
@@ -88,7 +90,8 @@ function PaymentSheet({ p }: { p: PaymentInput }) {
   );
 }
 
-type OrgProps = { org: string };
+/** owner: 로그인한 계정(이 브라우저에 계정별로 기억하는 값의 열쇠) */
+type OrgProps = { org: string; owner?: string | null };
 
 function PaymentForm({ org }: OrgProps) {
   const [p, setP] = useState<PaymentInput>({ event: "", reason: "심판 수당", method: "계좌이체", people: 5, unit: 20_000, times: 1 });
@@ -238,9 +241,19 @@ function ChangeForm({ org }: OrgProps) {
   );
 }
 
-function LetterForm({ org }: OrgProps) {
+function LetterForm({ org, owner }: OrgProps) {
   const today = localToday();
   const [l, setL] = useState<LetterInput>({ number: "", date: today, to: "", cc: "", title: "", body: "", attachments: "", from: "" });
+  // 끝 칸 연락처는 기구마다 같으니 계정별로 이 브라우저에 기억해 두고 다음에 채운다
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 하이드레이션 안전을 위한 마운트 후 복원
+    if (owner) setL((prev) => ({ ...loadLetterhead(owner), ...prev }));
+  }, [owner]);
+  const head = (key: keyof Letterhead) => (v: string) => {
+    const next = { ...l, [key]: v };
+    setL(next);
+    if (owner) rememberLetterhead(owner, next);
+  };
   // 발신 명의를 비워 두면 '우리 기구'의 대표 직함으로 채운다
   const filled = { ...l, from: l.from.trim() || headOf(org) };
   return (
@@ -256,7 +269,7 @@ function LetterForm({ org }: OrgProps) {
           <span className="text-[12px] font-semibold text-slate-500">시행일자</span>
           <input type="date" value={l.date} onChange={(e) => setL({ ...l, date: e.target.value })} className={`mt-1 ${INPUT}`} />
         </label>
-        <Text label="수신" value={l.to} placeholder="총대의원회" onChange={(to) => setL({ ...l, to })} />
+        <Text label="수신 (여럿이면 쉼표로)" value={l.to} placeholder="인하대학교 총대의원회 의장" onChange={(to) => setL({ ...l, to })} />
         <Text label="참조" value={l.cc} placeholder="(선택)" onChange={(cc) => setL({ ...l, cc })} />
         <Text label="제목" value={l.title} placeholder="1학기 사업 자료 제출" wide onChange={(title) => setL({ ...l, title })} />
         <Area
@@ -272,19 +285,25 @@ function LetterForm({ org }: OrgProps) {
           onChange={(attachments) => setL({ ...l, attachments })}
         />
         <Text label="발신 명의" value={l.from} placeholder={headOf(org) || "가나다학과 학생회장"} onChange={(from) => setL({ ...l, from })} />
-        <Text
-          label="기안자 (선택)"
-          value={l.drafter ?? ""}
-          placeholder="수석집행국장 홍길동"
-          onChange={(drafter) => setL({ ...l, drafter })}
-        />
-        <Text
-          label="연락처 줄 (선택)"
-          value={l.contact ?? ""}
-          placeholder="우편 22212 주소 인천광역시 미추홀구 인하로 100 / 전화 032-000-0000 / 이메일"
-          wide
-          onChange={(contact) => setL({ ...l, contact })}
-        />
+        <Text label="결재권자 이름 (선택)" value={l.approver ?? ""} placeholder="홍길동" onChange={(approver) => setL({ ...l, approver })} />
+        <Text label="기안자 (선택)" value={l.drafter ?? ""} placeholder="수석집행국장 홍길동" onChange={(drafter) => setL({ ...l, drafter })} />
+        <Text label="검토자 (선택)" value={l.reviewer ?? ""} placeholder="사무국장 홍길동" onChange={(reviewer) => setL({ ...l, reviewer })} />
+        <Text label="협조자 (선택)" value={l.coop ?? ""} placeholder="(선택)" onChange={(coop) => setL({ ...l, coop })} />
+        <p className="pt-2 text-[12px] font-semibold text-slate-500 sm:col-span-2">아래쪽 연락처 — 이 계정에 기억해 두고 다음에 채워요</p>
+        <Text label="우편번호" value={l.post ?? ""} placeholder="22212" onChange={head("post")} />
+        <Text label="주소" value={l.address ?? ""} placeholder="인천광역시 미추홀구 인하로 100, ○○호" onChange={head("address")} />
+        <Text label="홈페이지 (선택)" value={l.web ?? ""} placeholder="https://…" onChange={head("web")} />
+        <Text label="전자우편" value={l.email ?? ""} placeholder="학생회 대표 전자우편" onChange={head("email")} />
+        <Text label="전화" value={l.tel ?? ""} placeholder="032-860-0000" onChange={head("tel")} />
+        <Text label="전송 (팩스, 선택)" value={l.fax ?? ""} placeholder="(선택)" onChange={head("fax")} />
+        <label>
+          <span className="text-[12px] font-semibold text-slate-500">공개 구분</span>
+          <select value={l.open || "공개"} onChange={(e) => head("open")(e.target.value)} className={`mt-1 ${INPUT}`}>
+            {OPEN_KINDS.map((k) => (
+              <option key={k}>{k}</option>
+            ))}
+          </select>
+        </label>
       </Form>
       <Output
         text={blocksText(letterBlocks(filled))}
@@ -311,21 +330,30 @@ function AppointForm({ org }: OrgProps) {
         <div className="sm:col-span-2">
           <span className="text-[12px] font-semibold text-slate-500">임면 사항</span>
           {a.rows.map((r, i) => (
-            <div key={i} className="mt-2 grid grid-cols-[6.5rem_1fr_1fr] gap-2">
+            <div key={i} className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-[6rem_1fr_4.5rem_1fr_1.2fr]">
               <select
                 aria-label="임면 구분"
                 value={r.kind}
-                onChange={(e) => setRow(i, { kind: e.target.value as "임명" | "사의수리" })}
+                onChange={(e) => setRow(i, { kind: e.target.value as AppointInput["rows"][number]["kind"] })}
                 className={INPUT}
               >
                 <option>임명</option>
+                <option>면직</option>
                 <option>사의수리</option>
               </select>
               <input
-                aria-label="직책"
-                value={r.role}
-                placeholder="직책 (예: 재무국장)"
-                onChange={(e) => setRow(i, { role: e.target.value })}
+                aria-label="학과"
+                value={r.dept ?? ""}
+                placeholder="학과"
+                onChange={(e) => setRow(i, { dept: e.target.value })}
+                className={INPUT}
+              />
+              <input
+                aria-label="학년"
+                value={r.grade ?? ""}
+                placeholder="학년"
+                inputMode="numeric"
+                onChange={(e) => setRow(i, { grade: e.target.value })}
                 className={INPUT}
               />
               <input
@@ -334,6 +362,13 @@ function AppointForm({ org }: OrgProps) {
                 placeholder="이름"
                 onChange={(e) => setRow(i, { name: e.target.value })}
                 className={INPUT}
+              />
+              <input
+                aria-label="직책"
+                value={r.role}
+                placeholder="직책 (예: 사무국 재무과장)"
+                onChange={(e) => setRow(i, { role: e.target.value })}
+                className={`col-span-2 sm:col-span-1 ${INPUT}`}
               />
             </div>
           ))}
@@ -511,7 +546,8 @@ export default function WritePage() {
             className={INPUT}
           />
         </label>
-        <Active key={kind} org={org} />
+        {/* 계정이 바뀌면 양식을 새로 — 앞 계정의 연락처가 다음 계정 열쇠로 저장되지 않게 */}
+        <Active key={`${kind}:${owner ?? ""}`} org={org} owner={owner} />
       </RequireLogin>
     </div>
   );
