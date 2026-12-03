@@ -3,6 +3,7 @@
 POST /api/review/extract?filename=…  본문 = 파일 바이트 → 예산 구조(확인용) + 원문 검사 결과
 POST /api/review/check               확인·수정한 예산 구조 → 점검 사항 (계산, 즉시)
 POST /api/review/notes               → 규정 메모 (LLM, 수 초)
+POST /api/review/fix                 점검 사항 하나 → 고칠 구절·고쳐 쓴 글·할 일 (LLM, 누를 때만)
 
 파일·결과는 저장하지 않는다. 지표에는 경로·시간·비용만 남긴다(파일 이름·내용은 남기지 않음).
 예외: 이용자가 '개선에 쓰도록 허락'(contribute=true)을 고르면 가명 처리한 본문·결과를 보관한다 (app/contrib.py).
@@ -30,6 +31,8 @@ router = APIRouter(prefix="/api/review", dependencies=[Depends(origin_guard)])  
 
 DAILY_LIMIT = 30  # 사용자당 하루 추출 횟수 (메모는 추출마다 한 번 + 다시 보기 여유로 두 배)
 LIMIT_MESSAGE = "오늘 문서 검토 한도를 다 썼어요. 내일 다시 이용해 주세요."
+FIX_LIMIT = 60  # 사용자당 하루 '고치는 방법' 횟수 (건당 약 $0.002)
+FIX_LIMIT_MESSAGE = "오늘 '고치는 방법' 한도를 다 썼어요. 내일 다시 이용해 주세요."
 
 
 # 한 사람은 한 번에 파일 하나씩 읽는다 — 무거운 파일을 여러 개 보내 파서 자리(2개)를 혼자 차지하지 못하게
@@ -137,3 +140,23 @@ async def notes(body: NotesIn, user: dict = Depends(current_user)) -> dict:
     except Exception as e:  # noqa: BLE001 - 메모가 실패해도 계산 검사 결과는 화면에 남는다
         raise HTTPException(status_code=502, detail="규정 메모를 만들지 못했어요. 계산 검사 결과는 그대로 볼 수 있어요.") from e
     return {"notes": found, "mock": MOCK_MODE}
+
+
+class FixIn(BaseModel):
+    finding: Finding
+    doc: BudgetDoc
+    text: str = Field(max_length=80_000)
+    others: list[Finding] = Field(default_factory=list, max_length=30)  # 같은 문서의 다른 점검 사항
+
+
+@router.post("/fix")
+async def fix(body: FixIn, user: dict = Depends(current_user)) -> dict:
+    _bounded(body.doc, body.finding, *body.others)
+    try:
+        async with metered(user, "review-fix", FIX_LIMIT, FIX_LIMIT_MESSAGE) as usage, llm_slots:
+            out, _ = await service.fix(body.finding, body.doc, body.text, usage, body.others)
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001 - 점검 결과는 화면에 그대로 남는다
+        raise HTTPException(status_code=503, detail="고치는 방법을 만들지 못했어요. 잠시 후 다시 시도해 주세요.") from e
+    return {**out.model_dump(), "mock": MOCK_MODE}

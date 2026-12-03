@@ -108,7 +108,7 @@ test("answerLabel: 행위 질문·옛 답변은 위험도, 규정 안내·기록
 
 import { MAX_CONTENT_FILES, contentTargets, matchSubmissions, nameWarnings } from "../src/lib/audit.ts";
 import { consentText } from "../src/lib/checklists.ts";
-import { fileProblem, parseWon, reportText } from "../src/lib/review-model.ts";
+import { addFiles, fileProblem, fileSize, parseWon, reportText } from "../src/lib/review-model.ts";
 
 test("감사자료 점검: 제출자료 13종을 파일 이름으로 찾는다", () => {
   const names = "0. 기구표.pdf\n1. 사업계획서.pdf\n2. 사업평가서.pdf\n3. 정산서.xlsx\n4. 회의록 모음.pdf\n5. 영수증철.pdf\n6. 금전출납부.xlsx\n7. 통장 사본.pdf\n8. 대관 계약서.pdf\n9. 공약평가서.pdf\n10. 간행물.pdf\n11. 발송공문철.pdf\n12. 수령공문철.pdf\n13. 기타.zip\n".split("\n").filter(Boolean);
@@ -618,4 +618,20 @@ test("정산 붙여넣기: 수식으로 읽히는 글은 막고 칸·줄을 나�
   const lines = settleTsv(summary).split("\n");
   assert.equal(lines[1], ["사업비", 3, 2, "'=축제", "'@SUM(A1) 9", -500, "1-1"].join("\t"));
   assert.equal(lines[2].split("\t")[3], "'=축제 합계");
+});
+
+test("문서 검토 파일 고르기: 못 읽는 파일은 이유를 알리고, 같은 파일은 한 번만, 다섯 개까지 담는다", () => {
+  const f = (name, size = 1000, lastModified = 1) => ({ name, size, lastModified });
+  let out = addFiles([], [f("예산안.pdf"), f("옛 양식.xls"), f("예산안.pdf"), f("결산서.xlsx")]);
+  assert.deepEqual(out.files.map((x) => x.name), ["예산안.pdf", "결산서.xlsx"]);
+  assert.match(out.problem, /^옛 양식\.xls: 예전 형식/);
+  out = addFiles(out.files, [f("예산안.pdf", 1000, 2)]); // 같은 이름이라도 다른 파일이면 담는다
+  assert.equal(out.files.length, 3);
+  assert.equal(out.problem, null);
+  out = addFiles(out.files, [f("a.pdf"), f("b.pdf"), f("c.pdf")]);
+  assert.equal(out.files.length, 5);
+  assert.match(out.problem, /5개까지/);
+  assert.equal(addFiles([], [f("큰.pdf", 16 * 1024 * 1024)]).files.length, 0);
+  assert.equal(fileSize(500), "1KB");
+  assert.equal(fileSize(1536 * 1024), "1.5MB");
 });

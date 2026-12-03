@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from app import pricing
 from app.config import CLAUDE_MODEL, MOCK_MODE
-from app.privacy import brief, mask_text
+from app.privacy import brief, mask_text, tame
 from app.prompt_text import plain
 from app.rag import store
 from app.review import prompts
@@ -43,6 +43,8 @@ BASE_QUERY = "예산 집행 지출 증빙 예비비"
 EXTRACT_TIMEOUT = 45
 EXTRACT_DEADLINE = 50
 NOTES_TIMEOUT = 60
+FIX_TIMEOUT = 40
+MAX_FIX_TEXT = 30_000
 WARM_EVERY = 6 * 60 * 60  # 스키마 준비 상태는 마지막 사용 뒤 24시간 유지된다 — 6시간마다 다시 써 둔다
 MAX_NOTES = 3
 
@@ -170,7 +172,7 @@ async def keep_warm() -> None:
 
 
 async def warm_up() -> None:
-    """추출·메모 스키마를 한 번 써 둔다 (keep_warm이 기동 때와 6시간마다 부른다).
+    """추출·메모·고치는 방법 스키마를 한 번 써 둔다 (keep_warm이 기동 때와 6시간마다 부른다).
 
     구조화 출력은 새 스키마를 처음 쓸 때 문법을 컴파일하느라 100초 가까이 걸렸다(2026-11-28 실측).
     첫 사용자가 그 시간을 기다리지 않게 아주 짧은 문서로 미리 부른다 (호출당 $0.001 미만).
@@ -181,7 +183,7 @@ async def warm_up() -> None:
     from app.agents import claude_agents
 
     sample = "1) 수입\n항목 금액\n자치비 1,000원\n합계 1,000원"
-    # 두 스키마를 함께 예열한다 (차례로 하면 메모 스키마가 기동 뒤 200초쯤에야 준비됐다)
+    # 스키마를 함께 예열한다 (차례로 하면 메모 스키마가 기동 뒤 200초쯤에야 준비됐다)
     results = await asyncio.gather(
         claude_agents.structured(
             prompts.EXTRACT_SYSTEM, prompts.EXTRACT_USER.format(filename="warmup.pdf", text=sample),
@@ -190,6 +192,10 @@ async def warm_up() -> None:
         claude_agents.structured(
             prompts.NOTES_SYSTEM, prompts.NOTES_USER.format(regulations="", already="(없음)", text=sample),
             _Notes, on_usage=lambda _u: None, timeout=180,
+        ),
+        claude_agents.structured(
+            prompts.FIX_SYSTEM, prompts.FIX_USER.format(finding="title: 지출 합계가 맞지 않아요", text=sample),
+            _Fix, max_tokens=FIX_TOKENS, on_usage=lambda _u: None, timeout=180,
         ),
         return_exceptions=True,
     )
@@ -369,3 +375,127 @@ async def notes(doc: BudgetDoc, text: str, already: list[Finding], usage: Usage 
             basis=basis,
         ))
     return found, usage
+
+
+# ── 고치는 방법 (점검 사항 하나 → 고칠 원문 구절·고쳐 쓴 글·할 일) ──
+
+FIX_TOKENS = 4000
+
+
+class _Fix(BaseModel):
+    quote: str = Field(default="", description="고칠 문서 원문 구절 그대로 (60자 이내). 원문에 고칠 구절이 없으면 빈 문자열")
+    revised: str = Field(default="", description="quote를 고쳐 쓴 글. quote가 비었으면 문서에 더할 글. 쓸 게 없으면 빈 문자열")
+    steps: list[str] = Field(default_factory=list, description="할 일 1~3개, 한 문장씩 해요체")
+
+
+class FixOut(BaseModel):
+    quote: str = ""
+    revised: str = ""
+    steps: list[str] = Field(default_factory=list)
+
+
+# 금액 대조용 숫자: '1,234,000' → 1234000, '35만'·'35 만' → 350000, '3백만' → 3000000, '4.5만' → 45000.
+# 100 미만은 '원'이 붙을 때만, %는 대조하지 않는다(항·순번·비율). '4천8백만'처럼 이어 쓰면 조각('4천')마다 대조해 버려진다
+_AMOUNT = re.compile(r"(\d[\d,]{0,24})(?:\.(\d{1,6}))?[ \t]?(억|[십백천]?만|천|백)?[ \t]?(원|%)?")
+_UNIT = {"억": 10**8, "천만": 10**7, "백만": 10**6, "십만": 10**5, "만": 10**4, "천": 1000, "백": 100}
+# '사십팔만 원'처럼 한글 수로 쓴 금액은 대조할 수 없다 — 두 글자 이상 한글 수 + '원'
+_HANGUL_AMOUNT = re.compile(r"(?<![가-힣])[일이삼사오육칠팔구십백천만억]{2,}[ \t]?원")
+
+
+def _value(m: re.Match) -> int | None:
+    """맞은 숫자의 금액. 단위 없는 소수는 None(금액이 아니다)."""
+    whole = int(m[1].replace(",", ""))
+    if not m[3]:
+        return None if m[2] else whole
+    return round(float(f"{whole}.{m[2] or 0}") * _UNIT[m[3]])
+
+
+def _amounts(text: str) -> set[int]:
+    out: set[int] = set()
+    for m in _AMOUNT.finditer(text):
+        out.add(int(m[1].replace(",", "")))
+        v = _value(m)
+        if v is not None:
+            out.add(v)
+    return out
+
+
+def _doc_amounts(value) -> set[int]:
+    if isinstance(value, dict):
+        return set().union(*map(_doc_amounts, value.values())) if value else set()
+    if isinstance(value, list):
+        return set().union(*map(_doc_amounts, value)) if value else set()
+    return {abs(value)} if isinstance(value, int) and not isinstance(value, bool) else set()
+
+
+def _new_number(text: str, allowed: set[int]) -> bool:
+    """점검 결과·문서·표에 없는 금액이 들어 있는가 (모델이 새로 계산하거나 지어낸 숫자)."""
+    if _HANGUL_AMOUNT.search(text):
+        return True
+    for m in _AMOUNT.finditer(text):
+        if m[4] == "%":
+            continue
+        v = _value(m)
+        if v is None:
+            if m[4] == "원":
+                return True  # '1.5원' 같은 금액
+            continue
+        if (v >= 100 or m[4] == "원") and v not in allowed:
+            return True
+    return False
+
+
+def _in_document(quote: str, squashed: str) -> bool:
+    """고칠 구절이 문서에 통째로 있는가. 메모와 달리 말줄임 조각은 받지 않는다 — 화면이 원문 인용으로 보여 준다."""
+    q = _squash_text(quote)
+    return len(q) >= 2 and q in squashed
+
+
+def _finding_text(f: Finding) -> str:
+    parts = [f"level: {f.level}", f"title: {f.title[:200]}"]
+    parts += [f"{k}: {v[:600]}" for k, v in (("detail", f.detail), ("basis", f.basis), ("where", f.where)) if v]
+    return "\n".join(parts)
+
+
+def _others_text(others: list[Finding]) -> str:
+    """같은 문서의 다른 점검 사항 — 한 지적이 다른 지적 때문에 생겼는지(합계 ← 갹출 금액) 모델이 알아보게 한다."""
+    lines = [f"- {o.title[:200]}: {o.detail[:300]}" for o in others[:10]]
+    return "\n\n같은 문서의 다른 점검 사항:\n" + "\n".join(lines) if lines else ""
+
+
+async def fix(
+    finding: Finding, doc: BudgetDoc, text: str, usage: Usage | None = None, others: list[Finding] | None = None
+) -> tuple[FixOut, Usage]:
+    """점검 사항 하나를 고치는 방법. 목업이면 자리 표시 안내 한 줄, 믿을 만한 초안이 없으면 빈 결과(화면이 안내한다).
+
+    모델이 옮긴 구절은 문서에 실제로 있을 때만, 고쳐 쓴 글·할 일은 점검 결과·문서·표에 있는 금액만 쓸 때만 내보낸다 —
+    계산은 서버가 이미 했으므로 모델이 새로 셈한 숫자는 믿지 않는다 (2026-12-03).
+    """
+    usage = usage if usage is not None else Usage()
+    if MOCK_MODE:
+        return FixOut(steps=["(목업) 실제 서비스에서는 문서에서 고칠 문장과 고쳐 쓴 초안을 보여 줘요."]), usage
+    from app.agents import claude_agents
+
+    masked = await asyncio.to_thread(lambda: mask_text(tame(text)))
+    about = mask_text(_finding_text(finding) + _others_text(others or []))
+    result = await claude_agents.structured(
+        prompts.FIX_SYSTEM,
+        prompts.FIX_USER.format(finding=plain(about), text=plain(masked[:MAX_FIX_TEXT])),
+        _Fix,
+        max_tokens=FIX_TOKENS,
+        on_usage=usage.add,
+        timeout=FIX_TIMEOUT,
+    )
+
+    def check() -> FixOut:
+        allowed = _amounts(about) | _amounts(masked) | _doc_amounts(doc.model_dump())
+        # 길면 자르지 않고 버린다 — '1,500,000원'이 '1,500'에서 잘려 다른 금액이 되지 않게
+        quote, revised = result.quote.strip(), result.revised.strip()
+        if quote and (len(quote) > 200 or not _in_document(quote, _squash_text(masked))):
+            quote = revised = ""  # 문서에 없는 구절을 고친 글은 어디를 고치라는 건지 알 수 없다
+        if revised and (len(revised) > 400 or _new_number(revised, allowed) or _squash_text(revised) == _squash_text(quote)):
+            revised = ""
+        steps = [s for s in (x.strip() for x in result.steps[:3]) if s and len(s) <= 200 and not _new_number(s, allowed)]
+        return FixOut(quote=mask_text(quote), revised=mask_text(revised), steps=[mask_text(s) for s in steps])
+
+    return await asyncio.to_thread(check), usage
