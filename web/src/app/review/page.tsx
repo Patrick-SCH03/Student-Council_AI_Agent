@@ -7,7 +7,6 @@ import { useEffect, useRef, useState } from "react";
 
 import { LoginCard } from "@/components/auth/Account";
 import { useAuth } from "@/components/auth/AuthProvider";
-import ContributeCheck from "@/components/contrib/ContributeCheck";
 import FileReview, { type FileStatus } from "@/components/review/FileReview";
 import Upload from "@/components/review/Upload";
 import PageHeader from "@/components/shell/PageHeader";
@@ -30,7 +29,6 @@ export default function ReviewPage() {
   const { user } = useAuth();
   const [picked, setPicked] = useState<File[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
-  const [contribute, setContribute] = useState(true); // 기본 허락(운영자 결정 2026-11-28), 해제 가능
   const [batch, setBatch] = useState<Batch | null>(null);
   const [statuses, setStatuses] = useState<FileStatus[]>([]);
   const [tab, setTab] = useState(0);
@@ -119,9 +117,6 @@ export default function ReviewPage() {
                 </div>
               </section>
             )}
-            <div className="mt-3">
-              <ContributeCheck checked={contribute} onChange={setContribute} />
-            </div>
           </>
         )}
         {user && batch && (
@@ -164,7 +159,6 @@ export default function ReviewPage() {
               <div key={`${batch.id}-${i}`} hidden={i !== tab}>
                 <FileReview
                   file={f}
-                  contribute={contribute}
                   go={i === next}
                   stopAll={stopAll}
                   onStatus={(s) => setStatuses((prev) => prev.map((p, j) => (j === i ? s : p)))}

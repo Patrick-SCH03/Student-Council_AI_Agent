@@ -1216,7 +1216,8 @@ def _():
             assert attr in set_cookie, set_cookie
         first = c.cookies.get("sid")
         me = c.get("/api/auth/me")
-        assert me.status_code == 200 and me.json()["user"] == {"email": "member@inha.edu", "name": "테스트", "role": "member"}, me.text
+        assert me.status_code == 200 and me.json()["user"] == {"email": "member@inha.edu", "name": "테스트", "role": "member",
+                                                            "contribute": False, "contribute_asked": False}, me.text
         # DB에는 토큰 원문이 아니라 해시만 있다
         with db._connect() as conn:
             hashes = [row[0] for row in conn.execute("SELECT token_hash FROM sessions")]
@@ -2379,7 +2380,7 @@ def _():
         assert leaked not in out, (leaked, out)
     for kept in ("회장 선거", "위원장 직무대행", "12,000,000원", "B2=385000", "2026.09.28", "대상자: 학생회비 납부자"):
         assert kept in out, (kept, out)
-    assert out.count("[이름]") >= 3 and "[학번]" in out and "[주민번호]" in out, out  # 등록 실명은 ○○○로 먼저 가려진다
+    assert out.count("[이름]") >= 3 and "[학번]" in out and "(주민등록번호 비공개)" in out, out  # 등록 실명은 ○○○로 먼저 가려진다
 
 
 @case("개선 자료: 허락(contribute)한 요청만 가명 처리해 보관, 고친 값은 본인 자료에만 붙고, 본인이 모두 지울 수 있다")
@@ -2408,9 +2409,13 @@ def _():
     a, b = login("contrib-a"), login("contrib-b")
     plain = a.post("/api/review/extract?filename=a.docx", content=docx, headers=_ORIGIN)
     assert plain.status_code == 200 and plain.json()["contribution_id"] is None, plain.text
+    # 옛 화면(기본 체크)이 보내던 ?contribute=true는 무시한다 — 계정 동의만 본다
+    old = a.post("/api/review/extract?filename=a.docx&contribute=true", content=docx, headers=_ORIGIN)
+    assert old.status_code == 200 and old.json()["contribution_id"] is None, old.text
     assert a.get("/api/contributions/mine").json() == {"count": 0}
 
-    got = a.post("/api/review/extract?filename=홍길동 예산안.docx&contribute=true", content=docx, headers=_ORIGIN).json()
+    assert a.put("/api/auth/me/contribute", json={"agree": True}, headers=_ORIGIN).status_code == 200
+    got = a.post("/api/review/extract?filename=홍길동 예산안.docx", content=docx, headers=_ORIGIN).json()
     cid = got["contribution_id"]
     assert cid
     with app_db._connect() as conn:
@@ -2429,10 +2434,15 @@ def _():
         corrected = json.loads(conn.execute("SELECT corrected FROM contributions WHERE id = ?", (cid,)).fetchone()[0])
     assert corrected["doc"]["title"] == "고친 사업명"
 
-    assert a.post("/api/plan/draft?contribute=true", json=_PLAN_IN, headers=_ORIGIN).status_code == 200
+    assert a.post("/api/plan/draft", json=_PLAN_IN, headers=_ORIGIN).status_code == 200
     minutes = {"text": "- 회의 결과 축제 부스 운영을 가결함. 회장 홍길동이 금요일까지 업체 연락", "held_on": "2026-09-01"}
-    assert a.post("/api/minutes?contribute=true", json=minutes, headers=_ORIGIN).status_code == 200
-    assert a.post("/api/minutes", json=minutes, headers=_ORIGIN).status_code == 200  # 허락하지 않은 요청은 보관하지 않는다
+    assert a.post("/api/minutes", json=minutes, headers=_ORIGIN).status_code == 200
+    assert a.put("/api/auth/me/contribute", json={"agree": False}, headers=_ORIGIN).status_code == 200
+    assert a.post("/api/minutes?contribute=true", json=minutes, headers=_ORIGIN).status_code == 200  # 끈 뒤에는 보관하지 않는다
+    # 끈 뒤에는 고친 값도 붙지 않는다
+    a.post("/api/review/check", json={"doc": doc | {"title": "끈 뒤 고침"}, "source": [], "contribution_id": cid}, headers=_ORIGIN)
+    with app_db._connect() as conn:
+        assert "끈 뒤 고침" not in conn.execute("SELECT corrected FROM contributions WHERE id = ?", (cid,)).fetchone()[0]
     assert a.get("/api/contributions/mine").json() == {"count": 3}
     with app_db._connect() as conn:
         kinds = [r[0] for r in conn.execute("SELECT kind FROM contributions WHERE user_id = (SELECT id FROM users WHERE google_sub = 'contrib-a') ORDER BY id")]
@@ -3294,7 +3304,9 @@ def _():
                 (sub, f"{sub}@inha.edu", "2020-01-01T00:00:00+00:00", "2020-01-01T00:00:00+00:00", blocked),
             )
         blocked_id = conn.execute("SELECT id FROM users WHERE google_sub = 'old-blocked'").fetchone()[0]
-    kept = db.add_contribution(user_id=blocked_id, kind="review", source="a.pdf", text="본문", result="{}", consent="v", name_keys="[]")
+    db.set_contribute(blocked_id, "v")
+    kept = db.add_contribution(user_id=blocked_id, kind="review", source="a.pdf", text="본문", result="{}", name_keys="[]")
+    assert kept
     db.purge_sessions(365)
     with db._connect() as conn:
         left = {r[0] for r in conn.execute("SELECT google_sub FROM users WHERE google_sub IN ('old-blocked', 'old-plain')")}
@@ -4029,6 +4041,646 @@ def _():
             assert user.count(f"</{tag}>") <= 1 and user.count(f"<{tag}>") <= 1, (tag, user)
         assert "〈/document>" in user
     assert len(found) == 1 and len(found[0].title) == 80 and len(found[0].detail) == 300, found
+
+
+# ---------------------------------------------------------------- 정기감사 대비 (app/auditkit)
+
+def _docx(tables_and_paras: list) -> bytes:
+    """문단(str)·표(list[list[str|tuple(글, 열 병합)]])로 아주 작은 .docx를 만든다."""
+    import io
+    import zipfile
+    from xml.sax.saxutils import escape
+
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    body = []
+    for item in tables_and_paras:
+        if isinstance(item, str):
+            body.append(f"<w:p><w:r><w:t>{escape(item)}</w:t></w:r></w:p>")
+            continue
+        rows = []
+        for row in item:
+            cells = []
+            for cell in row:
+                text, span = cell if isinstance(cell, tuple) else (cell, 1)
+                pr = f"<w:tcPr><w:gridSpan w:val=\"{span}\"/></w:tcPr>" if span > 1 else ""
+                cells.append(f"<w:tc>{pr}<w:p><w:r><w:t>{escape(text)}</w:t></w:r></w:p></w:tc>")
+            rows.append("<w:tr>" + "".join(cells) + "</w:tr>")
+        body.append("<w:tbl>" + "".join(rows) + "</w:tbl>")
+    xml = f'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="{w}"><w:body>{"".join(body)}</w:body></w:document>'
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+        z.writestr("word/document.xml", xml)
+    return buf.getvalue()
+
+
+_AUDIT_FORM = [
+    "Ⅰ. 기구표 Ⅱ. 사업계획서 및 평가서 Ⅲ. 영수증철",  # 목차 한 줄 — 제목으로 보지 않는다
+    "Ⅱ. 사업계획서 및 평가서",
+    "1. 전체 사업계획서 및 평가서",
+    [["시   기", "사   업   명", "일   정", "평    가 (☆☆☆☆☆)"],
+     ["3월", "소프트웨어융합대학 여론조사", "3.4 ~ 3.8", "★★★★☆"],
+     ["4월", "소프트웨어융합대학 MT", "2026년 4월 3일", "4점"],
+     ["상시", "과방 정비", "상시", "☆☆☆☆☆"]],
+    "2. 세부 사업계획서 및 평가서",
+    [[("소프트웨어융합대학 여론조사", 2)], ["시기", "2026년 3월 4일 ~ 3월 8일(금)"], ["기획의도", "의견 수렴"],
+     ["사업내용", "3월 4일부터 구글폼으로 학우 의견을 받아 결과를 학생회 인스타그램에 공지했다. 응답자 중 추첨으로 커피 기프티콘 20개를 지급했다."],
+     ["사업평가", "응답 120명"], ["개선방향", "홍보 기간 확대"]],
+    [[("소융대 MT", 2)], ["시기", "26.04.03"], ["기획의도", "친목"], ["사업내용", "MT 진행"], ["사업평가", ""], ["개선방향", ""]],
+    "Ⅲ. 영수증철",
+    "1. (소프트웨어융합대학 여론조사)",
+    [["분류번호", "구분", "지출 금액"], ["1", "자치비", "44,000"], ["2", "기금", "6,000"], ["3", "", ""]],
+    "2. 소프트웨어융합대학 MT",
+    [["분류번호", "구분", "지출 금액"], ["1", "기금", "55,000"], ["3", "", "1만원쯤"]],
+]
+
+
+@case("정기감사 양식: 전체·세부 사업계획서·영수증철을 칸 단위로 읽고 메뉴얼 규칙(월·별 5개·시기 형식·같은 이름·분류번호)을 점검한다")
+def _():
+    from app.auditkit.form import _example, check_form, parse_form
+    from app.review.extract import extract_grid
+
+    grid = extract_grid("a.docx", _docx(_AUDIT_FORM))
+    form = parse_form(grid["blocks"])
+    assert [(r.no, r.period, r.name, r.rating) for r in form.overview] == [
+        (1, "3월", "소프트웨어융합대학 여론조사", "★★★★☆"), (2, "4월", "소프트웨어융합대학 MT", "4점"), (3, "상시", "과방 정비", "☆☆☆☆☆")]
+    assert [d.name for d in form.details] == ["소프트웨어융합대학 여론조사", "소융대 MT"], form.details
+    assert [(b.number, b.name, [(r.no, r.source, r.amount) for r in b.rows]) for b in form.receipts] == [
+        (1, "소프트웨어융합대학 여론조사", [("1", "자치비", 44000), ("2", "기금", 6000)]),
+        (2, "소프트웨어융합대학 MT", [("1", "기금", 55000), ("3", "", None)])]
+    found = check_form(form)
+    codes = [f.code for f in found]
+    titles = " / ".join(f.title for f in found)
+    assert "‘과방 정비’의 시기를 월로 적어 주세요" in titles  # 상시
+    assert "‘소프트웨어융합대학 MT’의 평가를 별 5개 기준으로 적어 주세요" in titles
+    assert "‘과방 정비’의 평가 별을 채우지 않았어요" in titles
+    assert "세부 사업 ‘소융대 MT’가 전체 사업계획서에 없어요" in titles
+    # 이름만 흔들린 사업(소융대 MT ≈ 소프트웨어융합대학 MT)엔 '세부가 없어요'를 또 내지 않는다 (파일럿 12-03)
+    assert "‘소프트웨어융합대학 MT’의 세부 사업계획서가 없어요" not in titles and "‘과방 정비’의 세부 사업계획서가 없어요" in titles
+    assert "‘소융대 MT’의 시기 형식을 고쳐 주세요" in titles and "2026년 4월 3일" in next(f.detail for f in found if "‘소융대 MT’의 시기" in f.title)
+    assert not any("여론조사’의 시기" in t for t in titles.split(" / "))  # 기간·요일 표기는 받는다
+    assert "‘소융대 MT’의 사업평가, 개선방향 칸이 비었어요" in titles
+    assert "‘소융대 MT’의 사업내용이 짧아요" in titles and "‘소프트웨어융합대학 여론조사’의 사업내용이 짧아요" not in titles
+    assert "영수증철 2. 소프트웨어융합대학 MT의 분류번호가 1부터 차례가 아니에요" in titles
+    assert "2. 소프트웨어융합대학 MT · 분류번호 3의 지출 금액을 읽지 못했어요" in titles
+    assert codes.count("receipt-number") == 0 and "form-no-overview" not in codes
+    assert all(f.level in ("보완 필요", "확인 필요") for f in found)
+    # 시기 예시: 연도가 없으면 문서 연도로, 없는 날짜(11월 31일)는 예시를 만들지 않는다
+    assert _example("2026.09.07~2026.09.18", None) == "2026년 9월 7일 ~ 2026년 9월 18일"
+    assert _example("10.1 ~ 11.30", 2026) == "2026년 10월 1일 ~ 2026년 11월 30일"
+    assert _example("10.1 ~ 11.31", 2026) == "" and _example("상시사업", 2026) == ""
+    # PDF는 칸을 가를 수 없어 받지 않는다
+    try:
+        extract_grid("a.pdf", b"%PDF-1.4 x")
+        raise AssertionError("PDF를 받으면 안 된다")
+    except Exception as e:  # noqa: BLE001
+        assert "PDF는 표 칸을" in str(e), e
+
+
+def _settle_xlsx(extra_txn=None, diff=20000) -> bytes:
+    import io
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "예산안 수입지출"
+    ws.append(["2026년도 1학기 소프트웨어융합대학 학생회 전체 예산안 및 수입지출 내역"])
+    ws.append(["구분", "사업명", "항목", "예산안", "수입금", "지출금", "차액", "합계"])
+    ws.append([])
+    ws.append(["자치비"])
+    ws.append(["수입", "학생회비 납부 사업", "학생회비", None, 300000])
+    ws.append(["계", None, None, None, None, None, None, 300000])
+    ws.append(["지출", "소프트웨어융합대학 여론조사", "상품비", 60000, None, 50000, 10000])
+    ws.append([None, "소프트웨어융합대학 MT", "숙박비", 100000, None, 55000, diff])
+    ws.append([None, None, None, None, None, None, 0])  # 수식만 남은 빈 줄
+    ws.append(["계", None, None, None, None, None, None, 100000])
+    ws2 = wb.create_sheet("사업별 회계")
+    ws2.append(["2026년도 1학기 사업별 회계"])
+    ws2.append(["자치비"])
+    ws2.append(["분류", "구분", "연", "월", "일", "거래자", "사업명", "항목", "금액", "비고", "영수증번호"])
+    ws2.append(["일반사업비", "출금", 2026, 3, 8, "카페", "소프트웨어융합대학 여론조사", "상품비", 44000, None, "1-1"])
+    ws2.append([None, None, 2026, 3, 9, "편의점", "소프트웨어융합대학 여론조사", "상품비", 6000, None, "1-2, 1-9"])
+    ws2.append([None, None, 2026, 4, 3, "펜션", "소프트웨어융합대학 MT", "숙박비", 55000, None, None])
+    ws2.append([None, "입금", 2026, 2, 30, "홍길동", "학생회비 납부 사업", "학생회비", 300000])
+    if extra_txn:
+        ws2.append(extra_txn)
+    ws2.append([None, None, 2026])  # 연도만 미리 적힌 빈 줄
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+@case("정기감사 정산서: 두 시트를 머리줄로 찾아 차액·계·사업별 회계 합·영수증번호·날짜를 점검하고 거래자(개인 이름)는 읽지 않는다")
+def _():
+    from app.auditkit.settle import check_settlement, parse_settlement
+    from app.review.extract import extract_grid
+
+    s = parse_settlement(extract_grid("s.xlsx", _settle_xlsx()))
+    assert s.has_budget and s.has_txns and s.title.startswith("2026년도")
+    assert [(b.fund, b.kind, b.business, b.expense, b.diff) for b in s.budget if b.kind == "지출"] == [
+        ("자치비", "지출", "소프트웨어융합대학 여론조사", 50000, 10000), ("자치비", "지출", "소프트웨어융합대학 MT", 55000, 20000)]
+    assert [(t.fund, t.kind, t.date, t.amount, t.receipts) for t in s.txns][:3] == [
+        ("자치비", "출금", "2026-03-08", 44000, ["1-1"]), ("자치비", "출금", "2026-03-09", 6000, ["1-2", "1-9"]),
+        ("자치비", "출금", "2026-04-03", 55000, [])]
+    assert "홍길동" not in s.model_dump_json() and "카페" not in s.model_dump_json()
+    found = check_settlement(s)
+    titles = " / ".join(f.title for f in found)
+    assert "‘소프트웨어융합대학 MT’의 차액이 맞지 않아요" in titles and "여론조사’의 차액" not in titles
+    assert "자치비 지출 계가 맞지 않아요" in titles and "자치비 수입 계" not in titles
+    assert "사업별 회계 6행 출금에 영수증번호가 없어요" in titles
+    assert "사업별 회계 7행의 날짜를 읽지 못했어요" in titles  # 2월 30일 (시트 2의 행 번호)
+    assert "지출금이 사업별 회계와 달라요" not in titles  # 50,000 = 44,000 + 6,000, 55,000 = 55,000
+    s2 = parse_settlement(extract_grid("s.xlsx", _settle_xlsx(extra_txn=[None, "출금", 2026, 4, 4, "", "소융대 MT", "식비", 9000, None, "2-2"], diff=45000)))
+    t2 = " / ".join(f.title for f in check_settlement(s2))
+    assert "차액" not in t2 and "사업별 회계의 ‘소융대 MT’가 예산안 수입지출에 없어요" in t2
+
+
+@case("정기감사 대조: 영수증 폴더·파일 ↔ 영수증철 ↔ 정산서 ↔ 사진 금액 ↔ 카드 내역 — 사업 단위는 보완 필요, 행·사진·카드는 묶은 확인 필요")
+def _():
+    from app.auditkit.cardlog import CardLog, CardTxn, parse_cardlog
+    from app.auditkit.cross import CrossIn, FolderIndex, ReceiptOcr, cross_check
+    from app.auditkit.form import parse_form
+    from app.auditkit.settle import parse_settlement
+    from app.review.extract import extract_grid
+
+    form = parse_form(extract_grid("a.docx", _docx(_AUDIT_FORM))["blocks"])
+    settle = parse_settlement(extract_grid("s.xlsx", _settle_xlsx()))
+    folders = [FolderIndex(number=1, name="소프트웨어융합대학 여론조사", files=["1-1", "1-2", "1-3", "2-1"]),
+               FolderIndex(number=2, name="소융대 MT", files=["2-1"]), FolderIndex(number=None, name="영수증들", files=[])]
+    card = CardLog(found=True, txns=[CardTxn(date="2026-03-09", amount=44000, merchant="카페"),  # 하루 차이는 같은 거래
+                                     CardTxn(date="2026-03-09", amount=6000, merchant="편의점"),  # 같은 날도 같은 거래
+                                     CardTxn(date="2026-03-20", amount=13000, merchant="문구점"),
+                                     CardTxn(date="2026-03-21", amount=13000, merchant="문구점", cancelled=True),
+                                     CardTxn(date="2026-05-01", amount=77000, merchant="식당")])
+    ocr = [ReceiptOcr(id="1-1", total=44000), ReceiptOcr(id="1-2", total=5000), ReceiptOcr(id="2-1", total=None)]
+    found = cross_check(CrossIn(form=form, settle=settle, card=card, folders=folders, ocr=ocr))
+    by = {f.code: f for f in found}
+    assert by["receipt-folder-name"].level == "보완 필요" and "소융대 MT" in by["receipt-folder-name"].detail
+    assert "2-1" in by["receipt-file-number"].detail and "영수증들" in by["receipt-folder-format"].detail and by["receipt-folder-format"].title == "사업번호가 없는 영수증 폴더 1개"
+    assert "1-3" in by["receipt-file-extra"].detail and by["receipt-file-extra"].level == "확인 필요"
+    assert "2-3" in by["receipt-file-missing"].detail and "1-1" not in by["receipt-file-missing"].detail
+    assert "receipt-cross-total" not in by  # 영수증철 합 = 정산서 지출금 (50,000 · 55,000)
+    assert "1-2(표 6,000원 · 사진 5,000원)" in by["receipt-ocr-amount"].detail and by["receipt-ocr-amount"].level == "확인 필요"
+    assert "1-9" in by["settle-cross-receipt"].detail and by["settle-cross-receipt"].level == "보완 필요"
+    assert by["card-unmatched-settle"].title == "카드 거래내역에서 찾지 못한 출금 1건" and "55,000원" in by["card-unmatched-settle"].detail, by["card-unmatched-settle"].detail
+    assert by["card-unmatched-card"].title == "정산서에 없는 카드 사용 1건" and "77,000원" in by["card-unmatched-card"].detail  # 취소 한 쌍은 뺀다
+    assert "settle-cross-name" not in by
+    # 카드 거래내역 엑셀: 은행마다 다른 머리줄, 취소·음수
+    import io
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    wb.active.append(["카드 이용내역 조회"])
+    wb.active.append(["이용일자", "가맹점명", "이용금액", "승인구분"])
+    wb.active.append(["2026.03.09 12:30", "카페 010-1234-5678", 44000, "승인"])
+    wb.active.append(["2026-03-21", "문구점", -13000, "취소"])
+    wb.active.append(["합계", None, 31000])
+    buf = io.BytesIO()
+    wb.save(buf)
+    log = parse_cardlog(extract_grid("c.xlsx", buf.getvalue()))
+    assert log.found and [(t.date, t.amount, t.cancelled) for t in log.txns] == [("2026-03-09", 44000, False), ("2026-03-21", 13000, True)]
+    assert "1234" not in log.txns[0].merchant
+
+
+@case("정기감사 API: 로그인·Origin, 확장자만 받기(파일 이름 안 받음), 형식 안내, 영수증은 사진만·한 장씩, 사업내용 질문은 숫자 없는 것만")
+def _():
+    from app import auth
+    from app.auditkit import ai
+    from app.auditkit import api as audit_api
+
+    c = _https_client()
+    form_doc = _docx(_AUDIT_FORM)
+    assert c.post("/api/audit-kit/read?type=form&ext=docx", content=form_doc, headers=_ORIGIN).status_code == 401
+    with patch.object(auth, "_google_signing_key", lambda _t: _KEY.public_key()):
+        c.post("/api/auth/google", json={"credential": _make_token(sub="auditprep", email="auditprep@inha.edu")}, headers=_ORIGIN)
+    assert c.post("/api/audit-kit/read?type=form&ext=docx", content=form_doc).status_code == 403  # Origin 없음
+    # 2026-12-03 오픈: 관리자가 아닌 학교 계정도 쓴다 (닫을 때는 OPEN=False면 서버도 일반 회원을 막는다)
+    assert audit_api.OPEN is True and audit_api.member is auth.current_user
+    admin = patch.object(auth, "ADMIN_EMAILS", frozenset())
+    admin.start()
+    r = c.post("/api/audit-kit/read?type=form&ext=docx", content=form_doc, headers=_ORIGIN)
+    assert r.status_code == 200 and len(r.json()["form"]["overview"]) == 3 and r.json()["findings"], r.text
+    assert c.post("/api/audit-kit/read?type=form&ext=pdf", content=b"%PDF-1.4", headers=_ORIGIN).status_code == 422
+    wrong = c.post("/api/audit-kit/read?type=settle&ext=docx", content=form_doc, headers=_ORIGIN)
+    assert wrong.status_code == 422 and "엑셀" in wrong.json()["detail"]
+    xls = c.post("/api/audit-kit/read?type=card&ext=xls", content=b"x", headers=_ORIGIN)
+    assert xls.status_code == 422 and ".xlsx" in xls.json()["detail"]
+    s = c.post("/api/audit-kit/read?type=settle&ext=xlsx", content=_settle_xlsx(), headers=_ORIGIN).json()
+    assert s["settle"]["has_txns"] and any(f["code"] == "settle-diff" for f in s["findings"]), s
+    cross = c.post("/api/audit-kit/cross", json={"form": r.json()["form"], "settle": s["settle"],
+                                                 "folders": [{"number": 1, "name": "소프트웨어융합대학 여론조사", "files": ["1-1"]}]}, headers=_ORIGIN)
+    assert cross.status_code == 200 and any(f["code"] == "settle-cross-receipt" for f in cross.json()["findings"]), cross.text
+    huge = c.post("/api/audit-kit/cross", json={"settle": {"txns": [{"amount": 10**15}]}}, headers=_ORIGIN)
+    assert huge.status_code == 422
+    # 영수증: 사진만, 목업은 LLM 없이 '읽지 못함'
+    assert c.post("/api/audit-kit/receipt", content=b"%PDF-1.4", headers=_ORIGIN).status_code == 422
+    png = __import__("base64").b64decode(__import__("app.review.service", fromlist=["x"])._BLANK_PNG)
+    got = c.post("/api/audit-kit/receipt", content=png, headers=_ORIGIN)
+    assert got.status_code == 200 and got.json()["readable"] is False, got.text
+    # 한 사람이 이미 한 장을 읽는 중이면 429
+    uid = next(u["id"] for u in db.list_users("auditprep"))
+    lock = __import__("asyncio").Lock()
+    audit_api._receipt_turns[uid] = lock
+    _run(lock.acquire())
+    assert c.post("/api/audit-kit/receipt", content=png, headers=_ORIGIN).status_code == 429
+    lock.release()
+    # 파일 읽기도 같은 사람이 읽는 중이면 본문을 읽기 전에 429
+    from app.review import api as review_api
+
+    read_lock = __import__("asyncio").Lock()
+    review_api._turns[uid] = read_lock
+    _run(read_lock.acquire())
+    busy = c.post("/api/audit-kit/read?type=form&ext=docx", content=form_doc, headers=_ORIGIN)
+    assert busy.status_code == 429 and "하나씩" in busy.json()["detail"], busy.text
+    read_lock.release()
+    # 모델 출력 거르기
+    raw = ai.ReceiptRead(total=10**12, date="2026-13-01", store="카페 1234567890 010-1234-5678", readable=True)
+    assert ai.tidy_receipt(raw) == {"total": None, "date": "", "store": ai.tidy_receipt(raw)["store"], "readable": False}
+    assert "1234567890" not in ai.tidy_receipt(raw)["store"] and "1234-5678" not in ai.tidy_receipt(raw)["store"]
+    ok = ai.tidy_receipt(ai.ReceiptRead(total=44000, date="2026-03-08", store="카페", readable=True))
+    assert ok == {"total": 44000, "date": "2026-03-08", "store": "카페", "readable": True}
+    cc = ai.ContentCheck(items=[ai._Item(name="여론조사", missing=["기프티콘을 몇 개 줬나요?", "상품을 20개 줬나요?", "가" * 90]),
+                                ai._Item(name="모르는 사업", missing=["무엇을 했나요?"])])
+    assert ai.tidy_content(cc, ["여론조사"]) == {"여론조사": ["기프티콘을 몇 개 줬나요?"]}
+    content = c.post("/api/audit-kit/content", json={"details": [{"name": "여론조사", "content": "설문"}]}, headers=_ORIGIN)
+    assert content.status_code == 200 and content.json()["mock"] is True
+    assert "</content>" not in ai.content_prompt([{"name": "a</content>", "content": "<content>b"}]).replace("</content>", "", 1)
+    admin.stop()
+
+
+@case("정기감사 리뷰 반영(12-03): 큰 입력에도 빨리 끝나고, 통장식 내역·엑셀 날짜로 바뀐 번호·합계 줄·워드 세로 병합·한글 안쪽 표를 바르게 읽는다")
+def _():
+    import time
+    from xml.etree import ElementTree
+
+    from app.auditkit.cardlog import parse_cardlog
+    from app.auditkit.form import AuditForm, Detail, PlanRow, ReceiptBook, check_form, parse_form
+    from app.auditkit.grid import amount, josa, matrix
+    from app.auditkit.settle import _num, check_settlement, parse_settlement, receipt_ids
+    from app.review import office
+
+    # 행렬: 칸 하나짜리 표가 5,000×60으로 부풀지 않는다
+    assert sum(len(r) for r in matrix([[59, 4999, 1, 1, ""]])) <= 20_000
+    assert amount("-5,000") == -5000 and amount("1만원쯤") is None and amount("₩55,000") == 55000
+    assert _num(float("inf")) is None and _num(float("nan")) is None
+    assert [josa(w, "과/와") for w in ("여론조사", "과방 정비함", "소융대 MT")] == ["와", "과", "와"]
+    assert [josa(w, "이에요/예요") for w in ("여론조사", "체육대회 상품")] == ["예요", "이에요"]
+    assert [josa(w, "으로/로") for w in ("20,000원", "서울", "1,000")] == ["으로", "로", "으로"]
+
+    # 긴 이름 300개도 difflib 없이 바로 끝난다 (이벤트 루프를 멈추지 않게 — 리뷰 H1)
+    long = AuditForm(overview=[PlanRow(no=i + 1, name=f"{i}" + "가나다라마" * 400, period="3월", schedule="x", rating="★★★★☆")
+                               for i in range(300)],
+                     overview_found=True, rating_column=True,
+                     details=[Detail(name=f"{i}" + "바사아자차" * 400, period="2026년 3월 4일") for i in range(300)])
+    t = time.time()
+    check_form(long)
+    assert time.time() - t < 2, time.time() - t
+
+    # 시기: 전각 물결·긴 줄표는 받고, 없는 날짜는 잡고, ⭐️(변형 선택자)도 별로 센다
+    form = AuditForm(overview=[PlanRow(no=1, name="여론조사", period="3월", schedule="x", rating="⭐️⭐️⭐️⭐️☆")],
+                     overview_found=True, rating_column=True,
+                     details=[Detail(name="여론조사", period="2026년 3월 4일 ～ 2026년 3월 6일",
+                                     fields={"기획의도": "x", "사업내용": "y" * 80, "사업평가": "z", "개선방향": "w"})])
+    titles = [f.title for f in check_form(form)]
+    assert not any("시기" in t or "평가" in t for t in titles), titles
+    form.details[0].period = "2026년 13월 45일"
+    assert any("시기 형식" in t for t in (f.title for f in check_form(form)))
+
+    # 영수증철: '(단위: 원)'이 제목과 표 사이에 있어도 제목을 잃지 않고, 끝 '합계' 줄은 지출이 아니다
+    book_doc = _docx(["Ⅲ. 영수증철", "1. 여론조사", "(단위: 원)",
+                      [["분류번호", "구분", "지출 금액"], ["1", "자치비", "44,000"], ["2", "자치비", "6,000"], [("합계", 2), "50,000"]]])
+    from app.review.extract import extract_grid
+
+    book = parse_form(extract_grid("b.docx", book_doc)["blocks"]).receipts[0]
+    assert (book.number, book.name, [r.no for r in book.rows]) == (1, "여론조사", ["1", "2"]), book
+
+    # 정산서: 영수증번호 범위·0 채움·엑셀이 날짜로 바꾼 값, '계'·되풀이 머리줄은 거래가 아니다, 총계는 구역 계로 비교하지 않는다
+    assert receipt_ids("2-1~2-3, 03-04") == ["2-1", "2-2", "2-3", "3-4"]
+    assert receipt_ids("2026-02-01") == [] and receipt_ids("1-1, 1-2") == ["1-1", "1-2"]
+    import io
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["구분", "사업명", "항목", "예산안", "수입금", "지출금", "차액", "합계"])
+    ws.append(["자치비"])
+    ws.append(["지출", "MT", "숙박", 100000, None, 55000, 45000])
+    ws.append(["계", None, None, None, None, None, None, 55000])
+    ws.append(["기금"])
+    ws.append(["지출", "간식", "다과", 50000, None, 44000, 6000])
+    ws.append(["계", None, None, None, None, None, None, 44000])
+    ws.append(["총계", None, None, None, None, None, None, 99000])
+    ws2 = wb.create_sheet("사업별 회계")
+    ws2.append(["분류", "구분", "연", "월", "일", "거래자", "사업명", "항목", "금액", "비고", "영수증번호"])
+    ws2.append([None, "출금", 2026, 4, 3, "펜션", "MT", "숙박", 55000, None, "1-1"])
+    ws2.append(["계", None, None, None, None, None, None, None, 55000])
+    ws2.append(["분류", "구분", "연", "월", "일", "거래자", "사업명", "항목", "금액", "비고", "영수증번호"])
+    ws2.append([None, "출금", 2026, 4, 5, "마트", "간식", "다과", 44000, None, __import__("datetime").datetime(2026, 2, 1)])
+    buf = io.BytesIO()
+    wb.save(buf)
+    st = parse_settlement(extract_grid("s.xlsx", buf.getvalue()))
+    assert [t.business for t in st.txns] == ["MT", "간식"], st.txns
+    found = check_settlement(st)
+    got = " / ".join(f.title for f in found)
+    assert "계가 맞지 않아요" not in got, got
+    assert "영수증번호가 날짜로 바뀌었어요" in got and "026-02" not in got, got
+
+    # 통장식 내역: 출금만, 음수 출금은 취소가 아니고, 적요(사람 이름)는 읽지 않으며, 8자리 날짜를 읽는다
+    wb = Workbook()
+    wb.active.append(["거래일시", "입출금구분", "거래금액", "내용", "잔액"])
+    wb.active.append([20260308, "출금", -44000, "홍길동", 256000])
+    wb.active.append(["20260301", "입금", 300000, "김철수", 300000])
+    wb.active.append(["2026-03-09", "출금취소", 6000, "편의점", 262000])
+    buf = io.BytesIO()
+    wb.save(buf)
+    card = parse_cardlog(extract_grid("c.xlsx", buf.getvalue()))
+    assert [(t.date, t.amount, t.cancelled, t.merchant) for t in card.txns] == [
+        ("2026-03-08", 44000, False, ""), ("2026-03-09", 6000, True, "")], card
+    assert "홍길동" not in card.model_dump_json() and "김철수" not in card.model_dump_json()
+
+    # 워드 세로 병합: 이어진 칸은 위 칸 글을 받는다 / 한글: 안쪽 표의 칸 주소를 바깥 칸 것으로 잡지 않는다
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    tc = lambda t, vm="": (f'<w:tc>{f"<w:tcPr><w:vMerge w:val=\"{vm}\"/></w:tcPr>" if vm == "restart" else ("<w:tcPr><w:vMerge/></w:tcPr>" if vm else "")}'
+                           f"<w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>")  # noqa: E731
+    xml = (f'<w:tbl xmlns:w="{w}"><w:tr>{tc("시기")}{tc("사업명")}</w:tr><w:tr>{tc("3월", "restart")}{tc("A")}</w:tr>'
+           f'<w:tr>{tc("", "cont")}{tc("B")}</w:tr></w:tbl>')
+    grid = matrix(office._grid_table(ElementTree.fromstring(xml))["t"])
+    assert [r[0] for r in grid] == ["시기", "3월", "3월"], grid
+    h = "http://www.hancom.co.kr/hwpml/2011/paragraph"
+    inner = (f'<hp:tbl><hp:tr><hp:tc><hp:subList><hp:p><hp:run><hp:t>안</hp:t></hp:run></hp:p></hp:subList>'
+             f'<hp:cellAddr hp:colAddr="0" hp:rowAddr="0"/><hp:cellSpan hp:colSpan="1" hp:rowSpan="1"/></hp:tc></hp:tr></hp:tbl>')
+    outer = (f'<hp:tbl xmlns:hp="{h}"><hp:tr><hp:tc><hp:subList><hp:p><hp:run><hp:t>시기</hp:t></hp:run></hp:p></hp:subList>'
+             f'<hp:cellAddr hp:colAddr="0" hp:rowAddr="0"/><hp:cellSpan hp:colSpan="1" hp:rowSpan="1"/></hp:tc></hp:tr>'
+             f'<hp:tr><hp:tc><hp:subList><hp:p><hp:run>{inner}</hp:run></hp:p></hp:subList>'
+             f'<hp:cellAddr hp:colAddr="0" hp:rowAddr="1"/><hp:cellSpan hp:colSpan="2" hp:rowSpan="1"/></hp:tc></hp:tr></hp:tbl>')
+    cells = office._grid_table(ElementTree.fromstring(outer))["t"]
+    assert [(c[0], c[1], c[2]) for c in cells] == [(0, 0, 1), (0, 1, 2)], cells
+    assert ReceiptBook  # noqa: B018 — 모델 import 확인
+
+
+@case("법률 검토 반영(12-03): 주민등록번호는 AI·저장 전에 가리고, 문서 파일 이름은 헤더로 받고, 본인이 계정을 지울 수 있다")
+def _():
+    from app import auth
+    from app.privacy import mask_text
+    from app.review import service
+    from app.review.extract import Extracted
+
+    # 주민등록번호·외국인등록번호는 가리고, 날짜·계좌·금액은 각자 규칙대로
+    assert mask_text("대상 990101-1234567, 외국인 990101-5234567") == "대상 (주민등록번호 비공개), 외국인 (주민등록번호 비공개)"
+    assert mask_text("2026-03-09 · 1,234,567원 · 1234567-1234567") == "2026-03-09 · 1,234,567원 · 1234567-1234567"
+    assert mask_text("110-123-456789") == "(계좌번호 비공개)"
+
+    c = _https_client()
+    with patch.object(auth, "_google_signing_key", lambda _t: _KEY.public_key()):
+        c.post("/api/auth/google", json={"credential": _make_token(sub="legal-0312", email="legal0312@inha.edu")}, headers=_ORIGIN)
+    seen = []
+    fake = Extracted(kind="pdf", text=_SAMPLE_BUDGET, pages=1)
+
+    def grab(name, _data):
+        seen.append(name)
+        return fake
+
+    with patch.object(service, "extract_file", grab):
+        from urllib.parse import quote
+
+        r = c.post("/api/review/extract", content=b"%PDF-1.4", headers={**_ORIGIN, "X-File-Name": quote("홍길동 예산안.pdf")})
+        assert r.status_code == 200, r.text
+        old = c.post("/api/review/extract?filename=a.pdf", content=b"%PDF-1.4", headers=_ORIGIN)  # 옛 화면(캐시)도 당분간 된다
+        assert old.status_code == 200, old.text
+        none = c.post("/api/review/extract", content=b"%PDF-1.4", headers=_ORIGIN)
+        assert none.status_code == 422, none.text
+    assert seen == ["홍길동 예산안.pdf", "a.pdf"], seen
+
+    # 본인 계정 삭제: Origin 없이는 못 하고, 지우면 세션도 끝나 다음 요청은 401
+    assert c.delete("/api/auth/me").status_code == 403
+    assert any(u["email"] == "legal0312@inha.edu" for u in db.list_users("legal0312"))
+    gone = c.delete("/api/auth/me", headers=_ORIGIN)
+    assert gone.status_code == 200 and gone.json() == {"deleted": True}, gone.text
+    assert c.get("/api/auth/me").status_code == 401
+    assert _https_client().delete("/api/auth/me", headers=_ORIGIN).status_code == 401  # 로그인 안 하면 401
+    assert not any(u["email"] == "legal0312@inha.edu" for u in db.list_users("legal0312"))  # 계정 행도 지워졌다
+
+
+def _xlsx(sheets: dict) -> bytes:
+    import io
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    wb.remove(wb.active)
+    for name, rows in sheets.items():
+        ws = wb.create_sheet(name)
+        for row in rows:
+            ws.append(row)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+@case("정기감사 파일럿 반영(12-03): 시트 나눈 사업별 회계·병합 사업명·수입/지출·두 자리 연도, 은행 양식 여러 가지, 세부 사업명 꾸밈·영수증철 제목 줄, 번호 없는 폴더 묶기")
+def _():
+    from app.auditkit.cardlog import parse_cardlog
+    from app.auditkit.cross import CrossIn, FolderIndex, cross_check
+    from app.auditkit.form import _detail_name, check_form, parse_form
+    from app.auditkit.settle import check_settlement, parse_settlement, receipt_ids
+    from app.review.extract import extract_grid
+
+    head = ["구분", "연", "월", "일", "거래자", "사업명", "항목", "금액", "비고", "영수증번호"]
+    budget = [["2026년도 1학기 학생회 전체 예산안 및 수입지출 내역"], ["구분", "사업명", "항목", "예산안", "수입금", "지출금", "차액", "합계"],
+              ["자치비"], ["지출", "개강총회", "식비", 50000, None, 50000, 0], [None, None, "다과비", 10000, None, 10000, 0],
+              ["기금"], ["지출", "MT", "숙박비", 30000, None, 30000, 0]]
+    book = _xlsx({"예산안 수입지출": budget,
+                  "자치비": [["자치비 사업별 회계"], head,
+                            ["지출", 26, 3, 5, "식당", "개강총회", "식비", 50000, None, "1–1"],  # 긴 줄표, 두 자리 연도
+                            [None, 26, 3, 5, "마트", "〃", "다과비", 10000, None, "1_2"]],  # 〃 = 윗줄 사업명
+                  "기금": [["기금 사업별 회계"], head, ["출금", 2026, 4, 2, "펜션", "MT", "숙박비", 30000, None, "2-1"]]})
+    s = parse_settlement(extract_grid("s.xlsx", book))
+    assert [(t.sheet, t.kind, t.date, t.business, t.receipts) for t in s.txns] == [
+        ("자치비", "출금", "2026-03-05", "개강총회", ["1-1"]), ("자치비", "출금", "2026-03-05", "개강총회", ["1-2"]),
+        ("기금", "출금", "2026-04-02", "MT", ["2-1"])], s.txns
+    found = check_settlement(s)
+    assert not [f for f in found if f.code in ("settle-business-sum", "settle-business-unknown", "settle-txn-receipt", "settle-txn-date")], found
+    assert receipt_ids("1−3 ~ 1−5") == ["1-3", "1-4", "1-5"]
+    # 구분 칸이 비어 입금·출금을 모르면 사업 합계 비교 대신 한 건만 알린다, 예시 연도는 확인 필요
+    plain = _xlsx({"예산안 수입지출": budget,
+                   "사업별 회계": [head, [None, 2019, 3, 5, "식당", "개강총회", "식비", 50000, None, "2026-01-01 00:00:00"]]})
+    t = check_settlement(parse_settlement(extract_grid("s.xlsx", plain)))
+    codes = [f.code for f in t]
+    assert "settle-txn-kind" in codes and "settle-business-sum" not in codes and "settle-txn-year" in codes, codes
+    assert "‘1-1’을 날짜로" in next(f.detail for f in t if f.code == "settle-txn-receipt")
+
+    # 은행·카드사 양식: (원) 단위, 출금 전용 열, 거래구분(결제)과 구분(입금/출금), 잔액이 있는 한 열 음수, 취소 Y, 26.04.03, 날짜 없는 줄
+    bank = _xlsx({"내역": [["거래일자", "거래구분", "구분", "출금(원)", "입금(원)", "잔액(원)", "내용"],
+                          ["2026.04.03", "체크카드결제", "출금", 12000, None, 88000, "편의점"],
+                          ["2026.04.04", "이체", "입금", None, 50000, 138000, "홍길동"],
+                          ["04.05", "체크카드결제", "출금", 3000, None, 135000, "카페"],
+                          ["합계", None, None, 15000, 50000]]})
+    log = parse_cardlog(extract_grid("b.xlsx", bank))
+    assert [(x.date, x.amount) for x in log.txns] == [("2026-04-03", 12000)] and log.skipped == 1, log
+    one = _xlsx({"내역": [["거래일", "거래금액", "잔액", "가맹점"], ["26.04.03", -12000, 88000, "편의점"], ["26.04.04", 50000, 138000, ""]]})
+    log = parse_cardlog(extract_grid("o.xlsx", one))
+    assert [(x.date, x.amount, x.cancelled) for x in log.txns] == [("2026-04-03", 12000, False)], log
+    card = _xlsx({"내역": [["이용일", "이용금액(원)", "가맹점명", "취소여부"], ["2026-04-03", 12000, "편의점", "N"], ["2026-04-04", 12000, "편의점", "Y"]]})
+    assert [x.cancelled for x in parse_cardlog(extract_grid("c.xlsx", card)).txns] == [False, True]
+
+    # 세부 사업명 꾸밈·영수증철 제목을 표 첫 줄에, 시기 뒤의 시각
+    assert _detail_name("사업명: ■ 1. (개강총회)") == "개강총회" and _detail_name("● 개강총회") == "개강총회"
+    doc = _docx(["Ⅱ. 사업계획서 및 평가서", "1. 전체 사업계획서 및 평가서",
+                 [["시기", "사업명", "일정", "평가"], ["3월", "개강총회", "3.5", "★★★★★"]],
+                 "2. 세부 사업계획서 및 평가서",
+                 [[("1. 개강총회", 2)], ["시기", "2026년 3월 5일 18시"], ["기획의도", "친목"],
+                  ["사업내용", "3월 5일 학생회관에서 개강총회를 열고 새 학기 일정을 안내했다. 참석 학우 80명에게 다과를 나눴다."],
+                  ["사업평가", "참석 80명"], ["개선방향", "홍보 확대"]],
+                 "Ⅲ. 영수증철",
+                 [[("1. 개강총회", 3)], ["분류번호", "구분", "지출 금액"], ["1", "자치비", "50,000"], ["2", "자치비", "10,000"]]])
+    form = parse_form(extract_grid("f.docx", doc)["blocks"])
+    assert [d.name for d in form.details] == ["개강총회"] and [(b.number, b.name, len(b.rows)) for b in form.receipts] == [(1, "개강총회", 2)], form
+    titles = [f.title for f in check_form(form)]
+    assert "‘개강총회’의 시기 칸에는 날짜만 적어 주세요" in titles and not any("세부 사업계획서가 없어요" in x for x in titles), titles
+
+    # 번호 없는 폴더는 한 건으로 묶고, 그때는 '폴더가 없어요'를 사업마다 내지 않는다 · 영수증철 표가 아예 안 읽히면 알린다
+    folders = [FolderIndex(number=None, name="개강총회", files=["1-1"]), FolderIndex(number=None, name="MT", files=["2-1"])]
+    by = {f.code: f for f in cross_check(CrossIn(form=form, folders=folders))}
+    assert by["receipt-folder-format"].title == "사업번호가 없는 영수증 폴더 2개" and "receipt-folder-missing" not in by, by
+    empty = parse_form(extract_grid("f.docx", _docx(["Ⅱ. 사업계획서 및 평가서", "1. 전체 사업계획서 및 평가서",
+                                                       [["시기", "사업명", "일정", "평가"], ["3월", "개강총회", "3.5", "★★★★★"]]]))["blocks"])
+    by = {f.code: f for f in cross_check(CrossIn(form=empty, folders=[FolderIndex(number=1, name="개강총회", files=["1-1"])]))}
+    assert "receipt-book-none" in by, by
+
+
+@case("정기감사 리뷰 반영(12-03): 소계는 비교 안 함·예산 시트 여럿·'년' 칸·20260305·거래자 칸은 구역 아님·분류번호 01·지급금액·통장 거래처 안 읽음")
+def _():
+    from app.auditkit.cardlog import parse_cardlog
+    from app.auditkit.form import check_form, parse_form
+    from app.auditkit.settle import check_settlement, parse_settlement
+    from app.review.extract import extract_grid
+
+    head = ["구분", "년", "월", "일", "거래자", "사업명", "항목", "금액", "비고", "영수증번호"]
+    book = _xlsx({
+        "자치비 예산": [["자치비 예산안"], ["구분", "사업명", "항목", "예산안", "수입금", "지출금", "차액"],
+                    ["지출", "개강총회", "식비", 50000, None, 50000, 0], ["소계", None, None, 50000, None, 50000, 0],
+                    ["지출", "종강총회", "식비", 20000, None, 20000, 0], ["계", None, None, 70000, None, 70000, 0]],
+        "기금 예산": [["기금 예산안"], ["구분", "사업명", "항목", "예산안", "수입금", "지출금", "차액"],
+                   ["지출", "MT", "숙박비", 30000, None, 30000, 0]],
+        "사업별 회계": [head,
+                    ["출금", 2026, 3, 5, "식당", "개강총회", "식비", 50000, None, "1-1"],
+                    [None, None, None, None, "홍길동", None, None, None, None, None],  # 거래자 칸에만 글 — 구역 머리줄이 아니다
+                    ["출금", 2026, 4, 2, "펜션", "MT", "숙박비", 30000, None, "2-1"]],
+    })
+    s = parse_settlement(extract_grid("s.xlsx", book))
+    assert {b.business for b in s.budget} == {"개강총회", "종강총회", "MT"}, s.budget  # 둘째 예산 시트도 읽는다
+    assert [(t.date, t.fund) for t in s.txns] == [("2026-03-05", ""), ("2026-04-02", "")], s.txns  # '년' 칸, 이름이 구역으로 새지 않는다
+    codes = [f.code for f in check_settlement(s)]
+    assert "settle-total" not in codes and "settle-business-unknown" not in codes, codes  # 소계를 구역 합과 비교하지 않는다
+    packed = _xlsx({"예산": [["예산안"], ["구분", "사업명", "항목", "예산안", "수입금", "지출금", "차액"], ["지출", "개강총회", "식비", 50000, None, 50000, 0]],
+                    "회계": [["구분", "날짜", "사업명", "항목", "금액", "영수증번호"], ["출금", "20260305", "개강총회", "식비", 50000, "1-1"]]})
+    assert [t.date for t in parse_settlement(extract_grid("p.xlsx", packed)).txns] == ["2026-03-05"]
+
+    doc = _docx(["Ⅲ. 영수증철", [[("1. 개강총회", 3)], ["분류번호", "구분", "지출 금액"], ["01", "자치비", "50,000"], ["02", "자치비", "10,000"]]])
+    assert "receipt-seq" not in [f.code for f in check_form(parse_form(extract_grid("f.docx", doc)["blocks"]))]
+
+    bank = _xlsx({"내역": [["거래일시", "입금금액", "지급금액", "잔액", "거래처"], ["2026-04-03", None, 12000, 88000, "홍길동"],
+                          ["2026-04-04", 50000, None, 138000, "김철수"]]})
+    log = parse_cardlog(extract_grid("b.xlsx", bank))
+    assert [(x.date, x.amount, x.merchant) for x in log.txns] == [("2026-04-03", 12000, "")], log  # 입금 열을 금액으로 잡지 않고, 받는 사람 이름은 안 읽는다
+
+
+@case("서비스 개선 동의(12-03): 로그인 뒤 한 번 묻는 계정 단위 동의 · 지운 계정의 오늘 한도는 다시 가입해도 이어짐 · 점검 종류 집계 · 주민번호 띄어쓰기")
+def _():
+    from app import auth
+    from app.privacy import hide_rrn, tame
+
+    def login(sub):
+        c = _https_client()
+        with patch.object(auth, "_google_signing_key", lambda _t: _KEY.public_key()):
+            r = c.post("/api/auth/google", json={"credential": _make_token(sub=sub, email=f"{sub}@inha.edu")}, headers=_ORIGIN)
+        assert r.status_code == 200, r.text
+        return c, r.json()["user"]
+
+    a, me = login("consent-a")
+    assert me["contribute"] is False and me["contribute_asked"] is False, me  # 처음엔 묻지 않은 상태, 동의 안 함
+    assert a.put("/api/auth/me/contribute", json={"agree": True}).status_code == 403  # Origin 없음
+    on = a.put("/api/auth/me/contribute", json={"agree": True}, headers=_ORIGIN).json()["user"]
+    assert on["contribute"] and on["contribute_asked"], on
+    assert a.get("/api/auth/me").json()["user"]["contribute"] is True
+    minutes = {"text": "- 회의 결과 축제 부스 운영을 가결함. 회장이 금요일까지 업체 연락", "held_on": "2026-09-01"}
+    assert a.post("/api/minutes", json=minutes, headers=_ORIGIN).status_code == 200  # 요청에 표시가 없어도 계정 동의로 보관
+    assert a.post("/api/plan/draft", json=_PLAN_IN, headers=_ORIGIN).status_code == 200
+    assert a.get("/api/contributions/mine").json() == {"count": 2}
+    off = a.put("/api/auth/me/contribute", json={"agree": False}, headers=_ORIGIN).json()["user"]
+    assert off["contribute"] is False and off["contribute_asked"] is True, off  # 끄면 다시 묻지 않고 보관도 멈춘다
+    assert a.post("/api/minutes", json=minutes, headers=_ORIGIN).status_code == 200
+    assert a.get("/api/contributions/mine").json() == {"count": 2}
+    assert a.delete("/api/contributions/mine", headers=_ORIGIN).json() == {"deleted": 2}
+
+    # 지운 계정의 오늘 이용 횟수: 연결은 끊되 같은 Google 계정이 다시 가입하면 그대로 이어진다(한도 우회 막기)
+    b, _ = login("consent-b")
+    with db._connect() as conn:
+        old_id = conn.execute("SELECT id FROM users WHERE google_sub = 'consent-b'").fetchone()[0]
+    for _i in range(2):
+        db.record_metric(route="review-extract", risk_level=None, status="ok", elapsed=1.0, input_tokens=1, output_tokens=1,
+                         query_preview="", visitor_id=f"user:{old_id}", cost_usd=0.0)
+    assert db.count_review_today(f"user:{old_id}") == 2
+    assert b.delete("/api/auth/me", headers=_ORIGIN).status_code == 200
+    with db._connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM metrics WHERE visitor_id = ?", (f"user:{old_id}",)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM metrics WHERE visitor_id LIKE 'gone:%'").fetchone()[0] >= 2
+    _, again = login("consent-b")
+    with db._connect() as conn:
+        new_id = conn.execute("SELECT id FROM users WHERE google_sub = 'consent-b'").fetchone()[0]
+    assert new_id != old_id and db.count_review_today(f"user:{new_id}") == 2
+    assert again["contribute_asked"] is False  # 새 계정은 다시 묻는다
+
+    # 점검 종류별 건수: 내용 없이 code·level만, 객체든 사전이든 · 관리자 지표에 실린다
+    from app.review.models import Finding
+
+    db.record_findings("review-test", [Finding(code="t-code", level="확인 필요", title="홍길동 제목", detail="내용"),
+                                       {"code": "t-code", "level": "확인 필요", "title": "x"}, {"title": "코드 없음"}])
+    rows = [r for r in db.finding_stats(30) if r["route"] == "review-test"]
+    assert rows == [{"route": "review-test", "code": "t-code", "level": "확인 필요", "n": 2}], rows
+    with db._connect() as conn:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(finding_stats)")]
+    assert cols == ["day", "route", "code", "level", "n"], cols  # 제목·계정을 담을 칸이 없다
+    stats = client.get("/api/stats", headers=AUTH).json()
+    assert any(t["route"] == "review-extract" for t in stats["tools"]) and any(f["code"] == "t-code" for f in stats["finding_codes"])
+
+    # 주민등록번호는 띄어 쓰거나 다른 줄표여도 입력 단계에서 가린다(스트리밍 마스킹 규칙은 공백 없이 그대로)
+    for raw in ("990101 - 1234567", "990101–1234567", "990101 -1234567"):
+        assert hide_rrn(f"대상 {raw} 끝") == "대상 (주민등록번호 비공개) 끝", raw
+        assert "1234567" not in tame(f"대상 {raw}")
+    assert hide_rrn("2026-0305-1234567") == "2026-0305-1234567"  # 앞이 붙은 긴 번호는 건드리지 않는다
+    # 앞 6자리가 날짜가 아니면 금액·문서번호, 넓은 꼴은 뒤에 '원'이 붙으면 금액 (리뷰 12-03)
+    for kept in ("금액 500000-3000000", "문서번호 202613-1234567", "거래 240305 - 1500000원", "기간 202401-2024120"):
+        assert hide_rrn(kept) == kept and tame(kept) == kept, kept
+    from app.privacy import mask_text
+
+    assert mask_text("금액 500000-3000000") == "금액 500000-3000000" and mask_text("990101-1234567") == "(주민등록번호 비공개)"
+
+    # 화면이 되돌려 보낸 지적의 code는 임의 글일 수 있다 — 서버 규칙 이름 꼴만 센다
+    db.record_findings("review-test2", [{"code": "홍길동 010-1234-5678", "level": "확인 필요"}, {"code": "ok-code", "level": "아무 글"},
+                                        {"code": "fine-code", "level": "보완 필요"}])
+    assert [(r["code"], r["n"]) for r in db.finding_stats(30) if r["route"] == "review-test2"] == [("fine-code", 1)]
+    c, _ = login("consent-c")
+    src = [{"code": "누군가의 이름", "level": "확인 필요", "title": "t", "detail": "d"}]
+    r = c.post("/api/review/check", json={"doc": {"title": "사업"}, "source": src}, headers=_ORIGIN)
+    assert r.status_code == 200, r.text
+    assert not [x for x in db.finding_stats(60, 500) if "이름" in x["code"]]
+
+    # 요청 도중 계정을 지우면: 지표는 지운 계정 번호가 아니라 gone 열쇠(재가입하면 새 계정)로, 동의 자료는 저장하지 않는다
+    d, _ = login("consent-d")
+    with db._connect() as conn:
+        d_id = conn.execute("SELECT id FROM users WHERE google_sub = 'consent-d'").fetchone()[0]
+    d.put("/api/auth/me/contribute", json={"agree": True}, headers=_ORIGIN)
+    assert d.delete("/api/auth/me", headers=_ORIGIN).status_code == 200
+    assert db.metric_key("consent-d", d_id).startswith("gone:")
+    assert db.add_contribution(user_id=d_id, kind="review", source="a", text="t", result="{}") is None
+    _, _ = login("consent-d")
+    with db._connect() as conn:
+        d_new = conn.execute("SELECT id FROM users WHERE google_sub = 'consent-d'").fetchone()[0]
+    assert db.metric_key("consent-d", d_id) == f"user:{d_new}"
 
 
 failed = [(n, why) for n, why in _results if why]

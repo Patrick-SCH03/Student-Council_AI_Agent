@@ -228,6 +228,9 @@ def get_stats(days: int = 14):
     stats = db.get_stats(min(max(days, 1), 90))
     stats["limits"] = {**db.get_settings(DEFAULT_LIMITS), "used_today": db.count_today()}
     stats["memory"] = _memory_mb()
+    # 업무 도구 사용·점검 종류별 건수 (내용 없음) — 개선할 곳을 고르는 근거
+    stats["tools"] = db.tool_usage(30)
+    stats["finding_codes"] = db.finding_stats(30)
     # 요청별 비용이 있는 행은 그 값을, 도입 전 행은 토큰 합으로 추정해 더한다 (USD만 쓴다)
     legacy_usd = _legacy_cost_usd(stats["totals"]["legacy_input_tokens"], stats["totals"]["legacy_output_tokens"])
     today_legacy_usd = _legacy_cost_usd(stats["today"]["legacy_input_tokens"], stats["today"]["legacy_output_tokens"])

@@ -52,6 +52,16 @@ def _where(stderr: bytes) -> str:
 
 
 def extract_file(filename: str, data: bytes) -> Extracted:
+    out = _run(json.dumps(filename), data)
+    return Extracted(kind=out["kind"], text=out["text"], pages=out["pages"], findings=[Finding(**f) for f in out["findings"]])
+
+
+def extract_grid(filename: str, data: bytes) -> dict:
+    """표 격자(정기감사 양식·정산서·출납부). 상한·오류 처리는 extract_file과 같다."""
+    return _run(json.dumps({"name": filename, "mode": "grid"}), data)
+
+
+def _run(head: str, data: bytes) -> dict:
     env = {k: os.environ[k] for k in _PASS if k in os.environ}
     env.update({k: "" for k in _BLANK})
     env.update(PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1", OPENBLAS_NUM_THREADS="1", PARSE_MEMORY_MB=str(MEMORY_MB))
@@ -59,7 +69,7 @@ def extract_file(filename: str, data: bytes) -> Extracted:
     try:
         done = subprocess.run(  # noqa: S603 — 고정 명령, 셸 없음. 시간을 넘기면 자식을 죽인다
             [sys.executable, "-m", "app.review.worker"],
-            input=json.dumps(filename).encode() + b"\n" + data,
+            input=head.encode() + b"\n" + data,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=PARSE_SECONDS, cwd=_API_ROOT, env=env, check=False,
         )
     except subprocess.TimeoutExpired as e:
@@ -74,7 +84,7 @@ def extract_file(filename: str, data: bytes) -> Extracted:
         if time.monotonic() - started > SLOW_SECONDS:
             raise TooHeavy(out["error"])
         raise UnsupportedFile(out["error"])
-    return Extracted(kind=out["kind"], text=out["text"], pages=out["pages"], findings=[Finding(**f) for f in out["findings"]])
+    return out
 
 
 def self_check() -> str:

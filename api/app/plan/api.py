@@ -9,11 +9,11 @@ POST /api/plan/suggest  개요 칸 하나(목적·주요 활동) AI 초안 (LLM 
 """
 
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from app.privacy import brief
-from app import contrib
+from app import contrib, db
 from app.auth import current_user, origin_guard
 from app.plan import service
 from app.plan.models import PlanEdit, PlanIn, PlanOut, SuggestIn
@@ -43,10 +43,11 @@ def _out(result: service.Result) -> PlanResult:
 
 
 @router.post("/draft", response_model=PlanResult)
-async def draft(body: PlanIn, contribute: bool = Query(False), user: dict = Depends(current_user)) -> PlanResult:
+async def draft(body: PlanIn, user: dict = Depends(current_user)) -> PlanResult:
     async with metered(user, ROUTE, DAILY_LIMIT, LIMIT_MESSAGE) as usage, llm_slots:
         result, _ = await service.draft(body, usage)
-    if contribute:
+    db.record_findings("review-plan", result.findings)
+    if user.get("contribute_consent"):  # 계정 동의만 본다 (옛 화면의 ?contribute=true 무시)
         contrib.save(user["id"], "plan", body.title, body.model_dump_json(), {"plan": result.plan.model_dump(mode="json"), "findings": [f.model_dump() for f in result.findings]})
     return _out(result)
 

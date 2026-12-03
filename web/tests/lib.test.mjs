@@ -106,22 +106,16 @@ test("answerLabel: 행위 질문·옛 답변은 위험도, 규정 안내·기록
   assert.equal(questionTypeLabel({ question_type: "기록 조회" }, "낮음"), "감사 기록 조회");
 });
 
-import { MAX_CONTENT_FILES, contentTargets, matchSubmissions, nameWarnings } from "../src/lib/audit.ts";
+import { nameWarnings } from "../src/lib/audit.ts";
 import { consentText } from "../src/lib/checklists.ts";
 import { addFiles, fileProblem, fileSize, parseWon, reportText } from "../src/lib/review-model.ts";
-
-test("감사자료 점검: 제출자료 13종을 파일 이름으로 찾는다", () => {
-  const names = "0. 기구표.pdf\n1. 사업계획서.pdf\n2. 사업평가서.pdf\n3. 정산서.xlsx\n4. 회의록 모음.pdf\n5. 영수증철.pdf\n6. 금전출납부.xlsx\n7. 통장 사본.pdf\n8. 대관 계약서.pdf\n9. 공약평가서.pdf\n10. 간행물.pdf\n11. 발송공문철.pdf\n12. 수령공문철.pdf\n13. 기타.zip\n".split("\n").filter(Boolean);
-  const matched = matchSubmissions(names);
-  for (const [id, hits] of Object.entries(matched)) assert.ok(hits.length > 0, `${id} 못 찾음`);
-  assert.deepEqual(matchSubmissions(["사업계획서.pdf"]).settle, []);
-});
 
 test("파일 이름 위생: 비속어·비밀번호·전화·학번·계좌는 잡고, 날짜·일반 이름은 지나간다", () => {
   const bad = ["현금영수증 (ㅆㅂ).pdf", "경품 pw 1234.xlsx", "연락처 010-1234-5678.txt", "12201234 결의서.pdf", "환불 110-123-456789.png"];
   for (const f of bad) assert.ok(nameWarnings([f]).length > 0, f);
   const good = ["2025-11-13 회의록.pdf", "20250713 정산서.xlsx", "5. 영수증철.pdf", "사업계획서(최종).pdf"];
   for (const f of good) assert.deepEqual(nameWarnings([f]), [], f);
+  assert.deepEqual(nameWarnings(["명단 010-1234-5678.xlsx"]).map((w) => w.reason), ["전화번호가 있어요"]); // 계좌로 또 세지 않는다
 });
 
 test("동의 문구: 개인정보 보호법 제15조 제2항의 네 가지가 모두 들어간다", () => {
@@ -320,23 +314,167 @@ test("공지: 닫은 공지는 숨기고, 고쳐 다시 올린 공지(새 id)는
   dismissNotice(first, blocked); // 던지지 않는다
 });
 
-test("감사자료 첨부: 금액 문서(사업계획·예산·정산·결산) 중 읽을 수 있는 형식만, 크기 안, 많아야 8개를 내용 점검한다", () => {
-  const f = (path, size = 1000) => ({ path, size });
-  const got = contentTargets(
-    [
-      f("1.사업계획서/간식드리미 사업안.hwp"),
-      f("3.정산서/2학기 정산서.xlsx"),
-      f("3.정산서/영수증1.png"),
-      f("5.영수증철/예산 영수증.jpg"),
-      f("결산 보고.HWPX"),
-      f("큰 예산안.pdf", 20 * 1024 * 1024),
-      f("회의록.pdf"),
-    ],
-    15 * 1024 * 1024,
-  ).map((x) => x.path);
-  assert.deepEqual(got, ["1.사업계획서/간식드리미 사업안.hwp", "3.정산서/2학기 정산서.xlsx", "결산 보고.HWPX"]);
-  const many = Array.from({ length: 12 }, (_, i) => f(`예산안${i}.pdf`));
-  assert.equal(contentTargets(many, 15 * 1024 * 1024).length, MAX_CONTENT_FILES);
+test("제출 zip 읽기: 목록만 먼저 읽고 필요한 파일만 푼다 — UTF-8·cp949 이름, 맥 자모 이름, 빈 폴더", async () => {
+  const { zipSync, strToU8 } = await import("fflate");
+  const { decodeName, listZip, readZipEntry } = await import("../src/lib/zip.ts");
+  const nfd = "3) 영수증철".normalize("NFD");
+  const bytes = zipSync({
+    "감사/1) 사업계획서 및 평가서/양식.hwp": strToU8("한글 문서".repeat(50)),
+    "감사/2) 회의록 (자료 없음)/": new Uint8Array(0),
+    [`감사/${nfd}/1 여론조사/1-1.jpg`]: [new Uint8Array([1, 2, 3]), { level: 0 }],
+    "__MACOSX/._x": new Uint8Array(1),
+  });
+  const blob = new Blob([bytes]);
+  const entries = await listZip(blob);
+  const paths = entries.map((e) => e.path);
+  assert.ok(paths.includes("감사/2) 회의록 (자료 없음)"));
+  assert.ok(entries.find((e) => e.path === "감사/2) 회의록 (자료 없음)").dir);
+  assert.ok(paths.includes("감사/3) 영수증철/1 여론조사/1-1.jpg"), "NFD → NFC");
+  const doc = entries.find((e) => e.path.endsWith("양식.hwp"));
+  assert.equal(new TextDecoder().decode(await readZipEntry(blob, doc)), "한글 문서".repeat(50));
+  const jpg = entries.find((e) => e.path.endsWith("1-1.jpg"));
+  assert.deepEqual([...(await readZipEntry(blob, jpg))], [1, 2, 3]);
+  // 윈도우 '압축 폴더'의 cp949 이름 (UTF-8 표시 없음)
+  const cp949 = new Uint8Array([51, 41, 32, 191, 181, 188, 246, 193, 245, 195, 182, 47, 49, 45, 49, 46, 106, 112, 103]);
+  assert.equal(decodeName(cp949, false), "3) 영수증철/1-1.jpg");
+  await assert.rejects(listZip(new Blob([new Uint8Array(100)])), /zip 파일을 읽지 못했어요/);
+});
+
+import { DEFAULT_KIT, byFolder, checkStructure, findUnits, folderOfCode, loadKit, parseKit, receiptId, saveKit, tag } from "../src/lib/auditkit-model.ts";
+
+const file = (path, size = 100) => ({ path, dir: false, size });
+const dir = (path) => ({ path, dir: true, size: 0 });
+
+test("감사 키트: 받은 빈 폴더 양식에서 'N) 이름' 폴더만 읽고, 계정별로 이 브라우저에 기억한다", () => {
+  const items = [
+    file("감사 자료 폴더 양식/1) 사업계획서 및 평가서/감사 자료 양식.hwp"),
+    file("감사 자료 폴더 양식/6) 정산서/정산서 양식 (학생회).xlsx"),
+    ...DEFAULT_KIT.filter((k) => ![1, 6].includes(k.no)).map((k) => dir(`감사 자료 폴더 양식/${k.no}) ${k.name}`)),
+    dir("감사 자료 폴더 양식/3) 영수증철/1) 예시"), // 더 깊은 층의 번호 폴더는 키트가 아니다
+    file("__MACOSX/감사 자료 폴더 양식/._x"),
+  ];
+  const kit = parseKit(items);
+  assert.deepEqual(kit, DEFAULT_KIT);
+  assert.deepEqual(parseKit([dir("a/1) 하나"), dir("a/2) 둘")]), []); // 3개 미만은 키트가 아니다
+  const mem = new Map();
+  const store = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };
+  saveKit("a@inha.edu", kit.slice(0, 5), store);
+  assert.equal(loadKit("a@inha.edu", store).length, 5);
+  assert.equal(loadKit("b@inha.edu", store), null);
+  saveKit("a@inha.edu", null, store);
+  assert.equal(loadKit("a@inha.edu", store), null);
+  mem.set("audit-kit:c", '[{"no":"1","name":3}]');
+  assert.equal(loadKit("c", store), null); // 깨진 값은 버린다
+});
+
+const submission = (root = "제출") => [
+  file(`${root}/1) 사업계획서 및 평가서/감사 자료 양식.hwp`),
+  dir(`${root}/2) 회의록 (자료 없음)`),
+  file(`${root}/3) 영수증철/1 여론조사/1-1.jpg`),
+  file(`${root}/3) 영수증철/1 여론조사/01-2.PNG`),
+  file(`${root}/3) 영수증철/1 여론조사/편의점 영수증.jpg`),
+  file(`${root}/3) 영수증철/2 소융대 MT/2-1(2).jpg`),
+  file(`${root}/3) 영수증철/2 소융대 MT/2-3.pdf`),
+  file(`${root}/3) 영수증철/떠돌이.jpg`),
+  file(`${root}/4) 금전출납부 원본/자치비 카드.xls`),
+  file(`${root}/4) 금전출납부 원본/자치비 카드.xlsx`),
+  dir(`${root}/5) 통장 사본`), // 비었는데 '자료 없음' 없음
+  file(`${root}/6) 정산서/정산서.xlsx`),
+  file(`${root}/7) 계약서 (자료 없음)/대관 계약서.pdf`),
+  ...[8, 9, 10, 11].map((n) => dir(`${root}/${n}) ${DEFAULT_KIT[n - 1].name} (자료 없음)`)),
+  file(`${root}/메모.txt`),
+];
+
+test("제출 폴더 구성: 빠진 폴더·빈 폴더 표시·자료 없음 표시·영수증 이름 규칙·읽을 파일 고르기", () => {
+  const [unit] = findUnits(submission(), DEFAULT_KIT);
+  assert.equal(unit.root, "제출");
+  const s = checkStructure(unit, DEFAULT_KIT, true, false);
+  const titles = s.findings.map((f) => `${f.level}|${f.title}`);
+  const has = (re) => assert.ok(titles.some((t) => re.test(t)), `${re} 없음: ${titles.join(" / ")}`);
+  has(/^보완 필요\|‘12\) 기타 필요하다고 판단되는 자료’ 폴더가 없어요/);
+  has(/^보완 필요\|‘5\) 통장 사본’ 폴더가 비었는데/);
+  has(/^확인 필요\|‘7\) 계약서 \(자료 없음\)’ 폴더에 ‘자료 없음’ 표시가 있는데 파일이 1개/);
+  has(/^확인 필요\|양식에 없는 폴더·파일 1개/);
+  has(/^보완 필요\|영수증철 폴더 바로 아래 파일 1개/);
+  has(/^보완 필요\|영수증 파일 이름 1개가/);
+  has(/^확인 필요\|사진이 아니라 금액을 읽지 않은 영수증 1개/);
+  has(/^확인 필요\|예전 엑셀 형식\(\.xls\) 1개/);
+  assert.ok(!titles.some((t) => t.includes("2) 회의록")), "자료 없음 표시가 된 빈 폴더는 지적하지 않는다");
+  assert.deepEqual(s.folders, [
+    { number: 1, name: "여론조사", files: ["1-1", "1-2"] },
+    { number: 2, name: "소융대 MT", files: ["2-1", "2-3"] },
+  ]);
+  assert.deepEqual(s.receipts.map((r) => r.id), ["1-1", "1-2", "2-1"]);
+  assert.equal(s.formFile.path, "제출/1) 사업계획서 및 평가서/감사 자료 양식.hwp");
+  assert.equal(s.settleFile.path, "제출/6) 정산서/정산서.xlsx");
+  assert.deepEqual(s.cardFiles.map((f) => f.path), ["제출/4) 금전출납부 원본/자치비 카드.xlsx"]);
+  // '폴더 고르기'는 빈 폴더가 안 보인다 → 없는 폴더는 확인 필요로 낮춘다
+  const picked = submission().filter((i) => !i.dir);
+  const loose = checkStructure(findUnits(picked, DEFAULT_KIT)[0], DEFAULT_KIT, false, false);
+  assert.ok(loose.findings.some((f) => f.level === "확인 필요" && f.title === "‘5) 통장 사본’ 폴더가 보이지 않아요"));
+  assert.ok(!loose.findings.some((f) => f.code === "kit-folder-missing" && f.level === "보완 필요"));
+  assert.equal(receiptId("3-12.jpeg"), "3-12");
+  assert.equal(receiptId("영수증 3.jpg"), null);
+});
+
+test("보궐선거: 직무대행 폴더·현 학생회 폴더를 각각 제출 단위로 본다, 올린 키트면 폴더 이름도 비교한다", () => {
+  const items = [...submission("감사/직무대행 폴더"), ...submission("감사/현 학생회 폴더")];
+  const units = findUnits(items, DEFAULT_KIT);
+  assert.deepEqual(units.map((u) => u.label), ["직무대행 폴더", "현 학생회 폴더"]);
+  const kit = DEFAULT_KIT.map((k) => (k.no === 6 ? { ...k, name: "정산서 및 결산서" } : k));
+  const s = checkStructure(findUnits(items, kit)[0], kit, true, true);
+  assert.ok(s.findings.some((f) => f.title === "‘6) 정산서’ 폴더 이름이 양식과 달라요" && f.folder === 6));
+  assert.ok(!checkStructure(units[0], DEFAULT_KIT, true, false).findings.some((f) => f.code === "kit-folder-name"));
+});
+
+test("파일럿(12-03): 번호 뒤 구분자·'(자료 없음)' 앞붙임·번호 없는 키트 이름·덜 찬 보궐 단위·사업 폴더 꾸밈·'2_1.jpg'", () => {
+  const items = [
+    file("감사/직무대행 폴더/1. 사업계획서 및 평가서/감사 자료 양식.hwpx"),
+    dir("감사/직무대행 폴더/(자료 없음) 2) 회의록"),
+    file("감사/직무대행 폴더/3_영수증철/1_여론조사/1_1.jpg"),
+    file("감사/직무대행 폴더/3_영수증철/(2) 소융대 MT/2–1.jpg"),
+    file("감사/직무대행 폴더/3_영수증철/2026 결산/3-1.jpg"),
+    ...[4, 5, 7, 8, 9, 10, 11, 12].map((n) => dir(`감사/직무대행 폴더/${n}) ${DEFAULT_KIT[n - 1].name} (자료 없음)`)),
+    file("감사/직무대행 폴더/정산서/정산서.xlsx"), // 번호 없이 이름만
+    // 현 학생회는 두 폴더뿐 — 절반이 안 돼도 형제 단위로
+    file("감사/현 학생회 폴더/1) 사업계획서 및 평가서/감사 자료 양식.hwp"),
+    file("감사/현 학생회 폴더/6) 정산서/정산서.xlsx"),
+  ];
+  const units = findUnits(items, DEFAULT_KIT);
+  assert.deepEqual(units.map((u) => u.label), ["직무대행 폴더", "현 학생회 폴더"]);
+  const s = checkStructure(units[0], DEFAULT_KIT, true, false);
+  const codes = s.findings.map((f) => f.code);
+  assert.ok(!codes.includes("kit-folder-missing"), s.findings.map((f) => f.title).join(" / "));
+  assert.ok(!codes.includes("kit-extra"));
+  const sep = s.findings.find((f) => f.code === "kit-folder-sep");
+  assert.ok(sep && /2개의 번호 뒤를/.test(sep.title) && sep.detail.includes("3_영수증철"), sep?.title);
+  assert.equal(s.settleFile.path, "감사/직무대행 폴더/정산서/정산서.xlsx");
+  assert.deepEqual(s.folders.map((x) => [x.number, x.name, x.files]), [[1, "여론조사", ["1-1"]], [2, "소융대 MT", ["2-1"]], [null, "2026 결산", ["3-1"]]]);
+  assert.ok(s.findings.some((f) => f.code === "receipt-file-dash" && /2개가/.test(f.title)));
+  assert.equal(receiptId("2_1.jpg"), "2-1");
+  assert.equal(receiptId("2026.jpg"), null);
+});
+
+test("리뷰(12-03): 제출 폴더 이름에 키트 낱말('정산서 및 감사자료')이 있어도 그 폴더를 제출 단위로 본다", () => {
+  const root = "26-1 컴공 정산서 및 감사자료";
+  const units = findUnits(submission(root), DEFAULT_KIT);
+  assert.deepEqual(units.map((u) => u.root), [root]);
+  const s = checkStructure(units[0], DEFAULT_KIT, true, false);
+  assert.ok(!s.findings.some((f) => f.code === "kit-folder-missing" && f.title.includes("1)")), s.findings.map((f) => f.title).join(" / "));
+  assert.equal(s.settleFile.path, `${root}/6) 정산서/정산서.xlsx`);
+});
+
+test("서버 점검 결과를 키트 폴더 칸에 나눈다 — 양식은 1), 영수증철 표·대조는 3), 카드는 4), 정산서는 6)", () => {
+  assert.equal(folderOfCode("form-rating", DEFAULT_KIT), 1);
+  assert.equal(folderOfCode("receipt-seq", DEFAULT_KIT), 3);
+  assert.equal(folderOfCode("settle-cross-receipt", DEFAULT_KIT), 3);
+  assert.equal(folderOfCode("card-unmatched-settle", DEFAULT_KIT), 4);
+  assert.equal(folderOfCode("recalc", DEFAULT_KIT), 6);
+  assert.equal(folderOfCode("other", DEFAULT_KIT), null);
+  const x = (code, level) => ({ code, level, title: code, detail: "", basis: "", where: "" });
+  const grouped = byFolder(tag([x("settle-diff", "확인 필요"), x("settle-total", "보완 필요"), x("form-rating", "보완 필요")], DEFAULT_KIT));
+  assert.deepEqual(grouped.get(6).map((f) => f.code), ["settle-total", "settle-diff"]); // 보완 필요 먼저
+  assert.deepEqual(tag([x("a", "확인 필요")], 4)[0].folder, 4);
 });
 
 test("다가오는 일정: D-day·내일·오늘·지난 날, 날짜에 요일을 붙인다", async () => {

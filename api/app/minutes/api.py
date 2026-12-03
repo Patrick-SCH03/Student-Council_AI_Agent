@@ -5,7 +5,7 @@
 
 from datetime import date
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from app import contrib
@@ -33,9 +33,9 @@ class MinutesOut(BaseModel):
 
 
 @router.post("", response_model=MinutesOut)
-async def organize(body: MinutesIn, contribute: bool = Query(False), user: dict = Depends(current_user)) -> MinutesOut:
+async def organize(body: MinutesIn, user: dict = Depends(current_user)) -> MinutesOut:
     async with metered(user, ROUTE, DAILY_LIMIT, LIMIT_MESSAGE) as usage, llm_slots:
         minutes, method, _ = await service.organize(body.text, body.held_on, usage)
-    if contribute:
+    if user.get("contribute_consent"):  # 계정 동의만 본다 (옛 화면의 ?contribute=true 무시)
         contrib.save(user["id"], "minutes", "회의록", body.text, {"method": method, "minutes": minutes.model_dump(mode="json")})
     return MinutesOut(minutes=minutes, text=service.to_text(minutes), method=method)

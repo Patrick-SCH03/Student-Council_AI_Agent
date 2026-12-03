@@ -2,13 +2,25 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
-import { type User, fetchMe, loginWithGoogle, logout as apiLogout } from "@/lib/auth";
+import {
+  type User,
+  deleteAccount,
+  fetchMe,
+  forgetLocal,
+  loginWithGoogle,
+  logout as apiLogout,
+  setContribute,
+} from "@/lib/auth";
 
 type AuthState = {
   /** undefined = 확인 중, null = 로그인 안 함 */
   user: User | null | undefined;
   login: (credential: string) => Promise<void>;
   logout: () => Promise<void>;
+  /** 본인 계정 삭제 — 이 브라우저의 그 계정 자료도 함께 지운다 */
+  remove: () => Promise<void>;
+  /** 서비스 개선 선택 동의 바꾸기 (실패하면 던진다) */
+  contribute: (agree: boolean) => Promise<void>;
 };
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -37,7 +49,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
   }, []);
 
-  const value = useMemo(() => ({ user, login, logout }), [user, login, logout]);
+  const remove = useCallback(async () => {
+    const email = user?.email;
+    await deleteAccount();
+    if (email) {
+      try {
+        forgetLocal(email, window.localStorage);
+      } catch {
+        // 저장소 차단 환경 — 지울 것도 없다
+      }
+    }
+    setUser(null);
+  }, [user]);
+
+  const contribute = useCallback(async (agree: boolean) => {
+    setUser(await setContribute(agree));
+  }, []);
+
+  const value = useMemo(
+    () => ({ user, login, logout, remove, contribute }),
+    [user, login, logout, remove, contribute],
+  );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

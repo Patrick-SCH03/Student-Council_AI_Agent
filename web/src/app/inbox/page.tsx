@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 
 import { LoginCard } from "@/components/auth/Account";
 import { useAuth } from "@/components/auth/AuthProvider";
+import DeleteAccount from "@/components/auth/DeleteAccount";
 import MyContributions from "@/components/contrib/MyContributions";
 import PageHeader from "@/components/shell/PageHeader";
 import { BTN_SM, BTN_GHOST, BTN_SECONDARY, CARD, LIST, PAGE } from "@/lib/ui";
@@ -98,6 +99,7 @@ export default function InboxPage() {
           </>
         )}
         {user && <MyContributions />}
+        {user && <DeleteAccount />}
       </div>
     </div>
   );

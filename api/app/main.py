@@ -33,11 +33,12 @@ from app.config import (
     SIGNING_KEY_IS_PUBLIC,
     HANG_EXIT_SECONDS,
 )
-from app.privacy import StreamMasker, brief, mask_obj, mask_text
+from app.privacy import StreamMasker, brief, hide_rrn, mask_obj, mask_text
 from app.rag import store
 from app.minutes import api as minutes_api
 from app.plan import api as plan_api
 from app.law import api as law_api
+from app.auditkit import api as auditkit_api
 from app.review import api as review_api
 from app.review import service as review_service
 from app import security
@@ -118,8 +119,10 @@ def _body_limit(path: str, authorization: str | None = None) -> int:
     """
     if path.startswith(("/api/index/", "/api/documents")) and security._token_ok(authorization):
         return 128 * 1024 * 1024  # 관리자 토큰 전용 색인 옮기기 (2,000청크 × 1,536차원 ≈ 65MB)
-    if path == "/api/review/extract":
+    if path in ("/api/review/extract", "/api/audit-kit/read"):
         return 16 * 1024 * 1024  # 문서 15MB + 여유
+    if path == "/api/audit-kit/receipt":
+        return 6 * 1024 * 1024  # 영수증 사진 5MB + 여유
     if path == "/api/settings/notice/draft":
         return 6 * 1024 * 1024
     return 1024 * 1024
@@ -207,6 +210,7 @@ app.add_middleware(_BodyLimit)  # 가장 바깥 — 큰 본문은 앱이 읽기 
 app.include_router(admin.router)
 app.include_router(auth.router)
 app.include_router(review_api.router)
+app.include_router(auditkit_api.router)
 app.include_router(plan_api.router)
 app.include_router(law_api.router)
 app.include_router(minutes_api.router)
@@ -412,7 +416,7 @@ async def chat(
     http_request: Request,
     authorization: str | None = Header(default=None),
 ):
-    query = request.query.strip()
+    query = hide_rrn(request.query.strip())  # 주민등록번호는 분류·검색·답변 어느 단계에도 보내지 않는다
     history = [h.model_dump() for h in request.history[-3:]]
     visitor_id = request.visitor_id
     ip_hash = _client_ip_hash(http_request)

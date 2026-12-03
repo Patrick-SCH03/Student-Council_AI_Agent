@@ -29,7 +29,7 @@ export const HOME: NavItem = { href: "/", label: "홈", icon: icons.home };
 export const ASK: NavItem = { href: "/ask", label: "규정 질문", icon: icons.ask };
 export const REVIEW: NavItem = { href: "/review", label: "문서 검토", icon: icons.review };
 export const CHECKLIST: NavItem = { href: "/checklist", label: "법령 점검표", icon: icons.checklist };
-export const AUDIT: NavItem = { href: "/audit", label: "정기감사 대비", icon: icons.audit, soon: true };
+export const AUDIT: NavItem = { href: "/audit", label: "정기감사 대비", icon: icons.audit }; // 2026-12-03 오픈
 export const WRITE: NavItem = { href: "/write", label: "문서 작성", icon: icons.write };
 export const PLAN: NavItem = { href: "/plan", label: "기획 도우미", icon: icons.plan, badge: "NEW" };
 

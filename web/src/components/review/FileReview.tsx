@@ -28,7 +28,6 @@ type NotesState = { state: "loading" | "done" | "error"; notes: Finding[] };
 
 export default function FileReview({
   file,
-  contribute,
   go,
   stopAll,
   onStatus,
@@ -36,7 +35,6 @@ export default function FileReview({
   onReset,
 }: {
   file: File;
-  contribute: boolean;
   go: boolean; // 이 파일 차례가 왔다
   stopAll: number; // '남은 파일 취소'를 누른 횟수 — 바뀌면 기다리거나 읽던 이 파일도 멈춘다
   onStatus: (status: FileStatus) => void;
@@ -58,7 +56,7 @@ export default function FileReview({
     abortRef.current = abort;
     setStep({ name: "reading" });
     try {
-      const out = await extractFile(file, contribute, abort.signal);
+      const out = await extractFile(file, abort.signal);
       if (run !== runRef.current) return;
       setExtracted(out);
       setDoc(out.doc);

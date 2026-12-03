@@ -440,3 +440,40 @@ def workbook_text(data: bytes, limit: int = 40_000) -> str:
                     out.append("…(이하 생략)")
                     return "\n".join(out)
     return "\n".join(out)
+
+
+MAX_GRID_CELLS = 60_000  # 정기감사 대조용 격자로 돌려줄 값 있는 칸 수 상한 (사업별 회계·카드 내역 수백 행이면 수천 칸)
+
+
+def workbook_grid(data: bytes, limit: int = MAX_GRID_CELLS) -> dict:
+    """시트별 값 있는 칸 [행, 열, 값] (1부터). 넘치면 truncated — 대조하는 쪽이 '일부만 읽었어요'로 알린다."""
+    _guard(data)
+    wb = _open(data, data_only=True)
+    _check_extent(wb)
+    sheets, count, truncated = [], 0, False
+    for ws in wb.worksheets:
+        cells = []
+        for row in ws.iter_rows():
+            for cell in row:
+                v = cell.value
+                if v is None or (isinstance(v, str) and not v.strip()):
+                    continue
+                if isinstance(v, float) and v.is_integer():
+                    v = int(v)
+                elif hasattr(v, "isoformat"):
+                    v = v.isoformat()[:10]
+                elif not isinstance(v, (int, float, str)):
+                    v = str(v)
+                if isinstance(v, str):
+                    v = v.strip()[:2000]
+                cells.append([cell.row, cell.column, v])
+                count += 1
+                if count >= limit:
+                    truncated = True
+                    break
+            if truncated:
+                break
+        sheets.append({"name": ws.title[:100], "cells": cells})
+        if truncated:
+            break
+    return {"sheets": sheets, "truncated": truncated}

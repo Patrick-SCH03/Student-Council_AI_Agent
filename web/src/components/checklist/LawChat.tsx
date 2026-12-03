@@ -182,7 +182,8 @@ export default function LawChat({ topic }: { topic: string }) {
           </button>
         </div>
         {error && <p className="mt-2 text-[13px] font-medium text-rose-600">{error}</p>}
-        <p className="mt-2 text-[12px] text-slate-500">참고용이에요. 학생회 회칙·세칙은 &lsquo;규정 질문&rsquo;에서 물어보세요.</p>
+        <p className="mt-2 text-[12px] text-slate-500">조문을 찾아 주는 참고 정보이고 법률 자문이 아니에요. 분쟁이나 계약은 전문가에게 확인해 주세요. 학생회 회칙·세칙은 &lsquo;규정
+          질문&rsquo;에서 물어보세요.</p>
       </form>
     </section>
   );

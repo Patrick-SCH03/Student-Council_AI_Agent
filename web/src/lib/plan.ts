@@ -5,9 +5,9 @@ import type { PlanEdit, PlanInput, PlanResult } from "./plan-model";
 
 export * from "./plan-model";
 
-export const draftPlan = (input: PlanInput, contribute = false) =>
+export const draftPlan = (input: PlanInput) =>
   postJson<PlanResult>(
-    `/api/plan/draft${contribute ? "?contribute=true" : ""}`,
+    "/api/plan/draft",
     input,
     "초안을 만들지 못했어요. 잠시 후 다시 시도해 주세요.",
   );

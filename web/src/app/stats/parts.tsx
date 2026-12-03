@@ -74,6 +74,9 @@ export type Stats = {
   stages?: Partial<Record<StageKey, number>> & { samples: number };
   // 규정 검토·감사 분석·종합 조정을 돌리는 모델
   agent?: { model: string; embedding_model: string };
+  // 업무 도구 사용 지표·점검 종류별 건수 (최근 30일, 내용 없음 — ToolUsage.tsx)
+  tools?: import("./ToolUsage").ToolRow[];
+  finding_codes?: import("./ToolUsage").FindingRow[];
 };
 
 export const FALLBACK_STAGE_NOTES: Record<string, string> = {
