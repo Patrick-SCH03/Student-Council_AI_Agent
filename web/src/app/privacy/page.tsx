@@ -5,30 +5,39 @@ import LegalPage, { MailLink } from "@/components/shell/LegalPage";
 export const metadata: Metadata = { title: "개인정보처리방침 · 학생회 업무 AI" };
 
 // 개인정보 보호법 제28조의8 제2항: 국외 이전은 항목·국가·시기와 방법·받는 자와 연락처·목적과 보유 기간·거부 방법을 공개한다
+// 연락처·국가·보유 기간은 각 회사 공개 자료로 확인 (2026-12-03)
 const TRANSFERS = [
   {
     to: "Anthropic, PBC",
-    contact: "anthropic.com/legal/privacy",
+    contact: "privacy@anthropic.com · 국내대리인 anthropic_privacy@kimchang.com",
+    country: "미국 등 Anthropic이 처리 시설을 둔 나라",
     items: "규정 질문, 법령 질문, 올린 문서의 글, 사업 개요, 회의 메모, 정기감사 대비의 사업내용·영수증 사진",
     purpose: "답변·점검 결과·기획 초안·회의록 만들기, 법령 조문 찾기, 영수증 금액 읽기",
+    keep: "받은 뒤 30일 안에 지워요(이용 정책 위반으로 걸린 요청은 최대 2년)",
   },
   {
     to: "Google LLC",
-    contact: "policies.google.com/privacy",
+    contact: "googlekrsupport@google.com",
+    country: "미국 등 Google이 처리 시설을 둔 나라",
     items: "규정 질문(검색용 변환)",
     purpose: "규정 검색",
+    keep: "부정 이용을 막는 데 필요한 짧은 기간만 기록해요",
   },
   {
     to: "Railway Corporation",
-    contact: "railway.com/legal/privacy",
+    contact: "privacy@railway.com",
+    country: "미국(캘리포니아)",
     items: "이 방침 1번의 서버 저장 정보 전부",
     purpose: "서버·데이터베이스 운영",
+    keep: "이 방침 3번의 보관 기간",
   },
   {
     to: "Vercel Inc.",
-    contact: "vercel.com/legal/privacy-policy",
+    contact: "privacy@vercel.com",
+    country: "미국(화면은 가까운 나라의 전송망을 거쳐요)",
     items: "접속 기록(IP·브라우저 정보)",
     purpose: "웹 화면 전송",
+    keep: "Vercel 방침에 정한 기간",
   },
 ];
 
@@ -47,6 +56,10 @@ function TransferList() {
           <strong>{t.to}</strong> <span className="text-slate-500">({t.contact})</span>
           <br />
           {t.purpose} — {t.items}
+          <br />
+          <span className="text-slate-500">
+            국가: {t.country} · 보유: {t.keep}
+          </span>
         </li>
       ))}
     </ul>
@@ -137,8 +150,8 @@ export default function PrivacyPage() {
                 </li>
               </ul>
               <p>
-                기간이 지난 정보는 서버가 다시 시작될 때마다 데이터베이스에서 지워요. 장애에 대비한 백업은 운영자 컴퓨터에 최근 10개만
-                남기고 오래된 것부터 지워요. 백업에서 되살리더라도 그 사이 지워 달라고 요청한 정보는 다시 지워요. 종이로 출력해 보관하지
+                기간이 지난 정보는 서버가 다시 시작될 때마다 데이터베이스에서 지워요. 장애에 대비한 백업은 업데이트 전에 받아 운영자만 쓰는
+                컴퓨터에 두고(다른 곳에 올리지 않아요), 최근 10개만 남기고 오래된 것부터 지워요. 백업에서 되살리더라도 그 사이 지워 달라고 요청한 정보는 다시 지워요. 종이로 출력해 보관하지
                 않아요.
               </p>
             </>
@@ -149,10 +162,10 @@ export default function PrivacyPage() {
           body: (
             <>
               <p>
-                서비스를 제공하려면 아래 회사에 정보 처리를 맡겨야 해요. 모두 <strong>미국</strong>에 있는 서버를 쓰고, 기능을 쓸 때마다
-                암호화된 인터넷 통신으로 보내요. 이용자가 요청한 기능을 제공하려고 처리를 맡기는 것으로, 개인정보 보호법 제28조의8 제1항
-                제3호에 따라 이 방침에 공개해요. 이 회사들은 맡긴 목적으로만 정보를 쓰고, 각 회사 방침에 정한 기간이 지나면 지워요. 다른
-                곳에 개인정보를 제공하지는 않아요.
+                서비스를 제공하려면 아래 회사에 정보 처리를 맡겨야 해요. 모두 <strong>미국</strong> 회사이고, 기능을 쓸 때마다 암호화된
+                인터넷 통신으로 보내요. 데이터베이스는 미국 서버에만 두지만, AI 처리는 각 회사가 정한 나라의 시설에서 할 수 있어요.
+                이용자가 요청한 기능을 제공하려고 처리를 맡기는 것으로, 개인정보 보호법 제28조의8 제1항 제3호에 따라 이 방침에 공개해요.
+                이 회사들은 맡긴 목적으로만 정보를 쓰고, 아래 기간이 지나면 지워요. 다른 곳에 개인정보를 제공하지는 않아요.
               </p>
               <TransferList />
               <p>
@@ -223,7 +236,7 @@ export default function PrivacyPage() {
             <ul>
               <li>
                 입력한 질문·문서·메모는 위 회사의 AI 모델이 답을 만드는 데만 써요. 두 AI 회사 모두 유료 API 조건상 입력을 모델 학습에 쓰지
-                않아요. 이 서비스는 개선에 쓰도록 허락한 자료만 이름 등을 가린 뒤 품질 개선에 쓰고, 다른 회사의 모델 학습에는 넘기지 않아요.
+                않아요(Anthropic 상업용 약관, Google Gemini API 유료 서비스 약관). 이 서비스는 개선에 쓰도록 허락한 자료만 이름 등을 가린 뒤 품질 개선에 쓰고, 다른 회사의 모델 학습에는 넘기지 않아요.
               </li>
               <li>
                 건강·징계·학번처럼 민감하거나 개인을 알아볼 수 있는 정보는 꼭 필요할 때만 넣어 주세요. 다른 사람의 정보가 든 문서는 이름을
@@ -305,7 +318,8 @@ export default function PrivacyPage() {
               작업함에서 바꾸게 했어요. 동의 없이 처리하는 이용 기록을 따로 적었어요. 본인 계정 삭제 버튼을
               만들었고, 주민등록번호를 AI에 보내기 전에 가려요. 처리 근거 조문, 받지 않는 정보, 브라우저 저장 항목, 제한 계정의 보관을
               자세히 적었어요. 정기감사 대비를 열면서 그 기능이 다루는 자료(감사 자료 양식·정산서·카드 거래내역·영수증 사진)를 적고,
-              변경 알림 기간을 7일로 정리했어요.
+              변경 알림 기간을 7일로 정리했어요. 같은 날 국외 이전 회사마다 연락처(메일)·처리 국가·보유 기간을 각 회사 공개 자료로
+              확인해 적고, 백업 보관 방법을 자세히 적었어요.
             </p>
           ),
         },
