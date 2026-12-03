@@ -534,7 +534,7 @@ test("Word 파일: 양식이 열리는 .docx가 되고, 첫 쪽에 인하대 마
   const letter = await xml(
     f.letterBlocks({ number: "컴공-2026-0017", date: "2026-11-28", to: "총대의원회 의장", cc: "", title: "자료 제출", body: "붙임과 같이 제출합니다.", attachments: "사업계획서 1부\n예산안 1부", from: "컴퓨터공학과 학생회장" }),
   );
-  for (const want of ["인하대학교 컴퓨터공학과 학생회", "수신자", "총대의원회 의장", "(경유)", "1. 우리 학교의 무궁한 발전을 기원합니다.", "2. 붙임과 같이 제출합니다.", "붙임", "1. 사업계획서 1부", "2. 예산안 1부  끝.", "인하대학교 컴퓨터공학과 학생회장", "시행 컴공-2026-0017 (2026.11.28.)", "접수", "맑은 고딕", 'w:jc w:val="distribute"']) {
+  for (const want of ["인하대학교 컴퓨터공학과 학생회", "수신자", "총대의원회 의장", "(경유)", "1. 우리 학교의 무궁한 발전을 기원합니다.", "2. 붙임과 같이 제출합니다.", "붙임", "1. 사업계획서 1부", "2. 예산안 1부  끝.", "인하대학교 컴퓨터공학과 학생회장", "시행", "컴공-2026-0017 (2026. 11. 28.)", "접수", "협조자", "학생회장", "공개", "바탕", "맑은 고딕", 'w:jc w:val="distribute"', 'w:color="D9D9D9"']) {
     assert.ok(letter.includes(want), want);
   }
   assert.ok(!letter.includes("결재"));
@@ -547,11 +547,83 @@ test("Word 파일: 양식이 열리는 .docx가 되고, 첫 쪽에 인하대 마
   assert.ok(minutes.includes("기획국장") && minutes.includes("2026. 11. 20."));
   assert.equal(f.orgOf("컴퓨터공학과 학생회장"), "컴퓨터공학과 학생회");
   assert.equal(f.orgOf("총대의원회 의장"), "총대의원회");
+  // '- 아 래 -' 문단은 번호 없이 앞 문단에 붙는다
   assert.deepEqual(f.letterParagraphs("첫 문단입니다.\n\n- 아 래 -\n가. 일시"), [
     "1. 우리 학교의 무궁한 발전을 기원합니다.",
-    "2. 첫 문단입니다.",
-    "3. - 아 래 -\n가. 일시",
+    "2. 첫 문단입니다.\n\n- 아 래 -\n가. 일시",
   ]);
+});
+
+test("공문 기안문 꼴: 끝 표시·수신자 참조·결재권자 직위·단계 들여쓰기·연락처 칸", async () => {
+  const f = await import("../src/lib/office/forms.ts");
+  const { outlineLevel, isNoticeLine, blocksText } = await import("../src/lib/office/blocks.ts");
+  const base = { number: "총학-2026-0049", date: "2026-05-08", to: "인하대학교 총장", cc: "", title: "공고 요청의 건", body: "공고문을 게시하여 주시기 바랍니다.", attachments: "", from: "총학생회장 권한대행" };
+  // 붙임이 없으면 본문 끝에, 하나면 번호 없이 그 끝에 '  끝.'
+  const [plain] = f.letterBlocks(base);
+  assert.equal(plain.paragraphs.at(-1), "2. 공고문을 게시하여 주시기 바랍니다.  끝.");
+  const [one] = f.letterBlocks({ ...base, attachments: "공고문 1부." });
+  assert.deepEqual(one.attachments, ["공고문 1부.  끝."]);
+  assert.ok(!one.paragraphs.at(-1).includes("끝."));
+  // 수신이 여럿이면 머리는 '수신자 참조', 목록은 발신 명의 아래
+  const [many] = f.letterBlocks({ ...base, to: "총장, 학생지원처장" });
+  assert.equal(many.to, "수신자 참조");
+  assert.deepEqual(many.recipients, ["총장", "학생지원처장"]);
+  // 결재권자 직위는 발신 명의에서, 기안자는 '직위 이름'
+  assert.equal(f.approverTitle("총학생회장 권한대행"), "총학생회장 권한대행");
+  assert.equal(f.approverTitle("인하대학교 컴퓨터공학과 학생회장"), "학생회장");
+  assert.equal(f.approverTitle("총대의원회 의장"), "의장");
+  assert.deepEqual(f.splitTitle("수석집행국장 홍길동"), { title: "수석집행국장", name: "홍길동" });
+  assert.deepEqual(plain.signers, [{ title: "담당자", name: "" }, { title: "총학생회장 권한대행", name: "" }]);
+  assert.equal(plain.issue, "총학-2026-0049 (2026. 5. 8.)");
+  assert.equal(plain.org, "인하대학교 총학생회");
+  // 항목 단계: 1. → 가. → 1) → 가) → (1) → (가) — 날짜 줄·'네.'·'끝.'은 글머리가 아니다
+  assert.deepEqual(["1. a", "가. a", "1) a", "가) a", "(1) a", "(가) a", "※ a", "그냥"].map(outlineLevel), [0, 1, 2, 3, 4, 5, -1, -1]);
+  assert.deepEqual(["5. 8.(금) 14:00", "12. 17.(목) ~", "네. 알겠습니다", "끝. 다음", "1. 2026년 행사"].map(outlineLevel), [-1, -1, -1, -1, 0]);
+  // 끝 표시는 한 번만: 본문을 '끝.'으로 맺고 붙임도 있으면 붙임 끝에만
+  const [twice] = f.letterBlocks({ ...base, body: "공고문을 게시하여 주시기 바랍니다.  끝.", attachments: "공고문 1부." });
+  assert.ok(!twice.paragraphs.at(-1).includes("끝.") && twice.attachments.at(-1).endsWith("끝."));
+  // 괄호 안 쉼표는 한 수신자
+  assert.deepEqual(f.recipientsOf("총장(학생지원처장, 학생지원팀장)"), []);
+  assert.deepEqual(f.recipientsOf("총장(학생지원처장, 팀장), 기획처장"), ["총장(학생지원처장, 팀장)", "기획처장"]);
+  // 쪽 채움: 깊은 단계 줄·긴 발신 명의·긴 주소는 빈 높이를 줄인다
+  const fillOf = (o) => f.letterBlocks({ ...base, ...o })[0].fill;
+  const deep = Array.from({ length: 6 }, () => "  (가) 아주 긴 항목 설명이 이어지는 줄로 한 줄에 다 들어가지 않을 만큼 길게 적은 문장입니다").join("\n");
+  const shallow = Array.from({ length: 6 }, () => "가. 아주 긴 항목 설명이 이어지는 줄로 한 줄에 다 들어가지 않을 만큼 길게 적은 문장입니다").join("\n");
+  assert.ok(fillOf({ body: deep }) <= fillOf({ body: shallow }));
+  assert.ok(fillOf({ from: "소프트웨어융합대학 인공지능공학과 학생회 비상대책위원회 위원장 권한대행" }) < fillOf({}));
+  assert.ok(fillOf({ address: "인천광역시 미추홀구 인하로 100 인하대학교 하이테크센터 지하 1층 학생자치공간 ○○호 옆 사무실", web: "https://example.com/very/long/path/for/council" }) < fillOf({}));
+  // Word: 직위는 작게, 결재권자 이름은 굵게, 끝 칸에 탭(<w:tab/>)으로 칸을 맞춘다
+  const { blocksToDocument } = await import("../src/lib/office/docx.ts");
+  const { Packer } = await import("docx");
+  const JSZip = (await import("jszip")).default;
+  const xml = await (await JSZip.loadAsync(await Packer.toBuffer(blocksToDocument(f.letterBlocks({ ...base, approver: "가나다", drafter: "사무국장 라마바" }))))).file("word/document.xml").async("string");
+  assert.match(xml, /<w:sz w:val="15"\/>[\s\S]{0,200}총학생회장 권한대행/);
+  assert.match(xml, /<w:b\/>[\s\S]{0,200}가나다/);
+  assert.ok(xml.includes("사무국장") && xml.includes("라마바") && xml.includes("<w:tab/>") && !/<w:t[^>]*>[^<]*\t/.test(xml));
+  assert.ok(isNoticeLine("- 아   래 -") && isNoticeLine("-다음-") && !isNoticeLine("- 일시"));
+  // 복사용 글에도 끝 칸이 기안문 순서로
+  const text = blocksText(f.letterBlocks({ ...base, post: "22212", address: "인천광역시 미추홀구 인하로 100", email: "a@b.c", tel: "032-000-0000" }));
+  for (const want of ["수신자 : 인하대학교 총장", "제  목 : 공고 요청의 건", "인하대학교 총학생회장 권한대행", "시행  총학-2026-0049 (2026. 5. 8.)", "우  22212  인천광역시 미추홀구 인하로 100", "전화 032-000-0000  / a@b.c  / 공개"])
+    assert.ok(text.includes(want), want);
+  // 연락처를 안 적으면 칸 이름만 남은 줄을 두지 않는다
+  const bare = blocksText(f.letterBlocks(base));
+  assert.ok(!/\n우\n/.test(bare) && bare.trimEnd().endsWith("\n공개"), bare);
+});
+
+test("공문 연락처는 계정별로 기억한다", async () => {
+  const { loadLetterhead, rememberLetterhead } = await import("../src/lib/profile.ts");
+  const mem = new Map();
+  const store = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v), removeItem: (k) => mem.delete(k) };
+  rememberLetterhead("a@inha.edu", { post: " 22212 ", email: "x@y.z", bogus: "no" }, store);
+  assert.deepEqual(loadLetterhead("a@inha.edu", store), { post: "22212", email: "x@y.z" });
+  assert.deepEqual(loadLetterhead("b@inha.edu", store), {});
+  // 고를 수 없는 공개 구분은 버린다
+  mem.set("letterhead:c@inha.edu", JSON.stringify({ open: "아무거나", tel: "1" }));
+  assert.deepEqual(loadLetterhead("c@inha.edu", store), { tel: "1" });
+  // 계정 정리 때 연락처도 지운다
+  const { forgetLocal } = await import("../src/lib/profile.ts");
+  forgetLocal("a@inha.edu", store);
+  assert.deepEqual(loadLetterhead("a@inha.edu", store), {});
 });
 
 test("문서 쪽 채우기: 공문의 시행 칸이 한 쪽 안에서 아래로 내려가고, 넘치면 빈 줄을 두지 않는다 · 복사용 글은 '이름 : 내용'", async () => {
@@ -559,11 +631,14 @@ test("문서 쪽 채우기: 공문의 시행 칸이 한 쪽 안에서 아래로 
   const f = await import("../src/lib/office/forms.ts");
   const base = { number: "", date: "", to: "의장", cc: "", title: "제출", attachments: "", from: "가나다학과 학생회장" };
   const short = f.letterBlocks({ ...base, body: "붙임과 같이 제출합니다." });
-  const gap = short.find((b) => b.t === "gap" && (b.lines ?? 1) > 2);
-  assert.ok(gap && gap.lines > 10, "짧은 공문은 빈 줄로 시행 칸을 아래로");
-  assert.ok(roughHeight(short) <= PAGE_BODY);
+  assert.ok(short[0].fill > 3000, "짧은 공문은 발신 명의·끝 칸을 쪽 아래로");
+  assert.ok(short[0].fill < PAGE_BODY - 6000, "머리·발신 명의·끝 칸 자리는 남긴다");
+  assert.equal(roughHeight(short), PAGE_BODY - short[0].fill);
   const long = f.letterBlocks({ ...base, body: Array.from({ length: 40 }, (_, i) => `문단 ${i}`).join("\n\n") });
-  assert.ok(long.filter((b) => b.t === "gap").every((b) => (b.lines ?? 1) <= 2), "넘치면 채우지 않는다");
+  assert.equal(long[0].fill, 0, "넘치면 채우지 않는다");
+  // 본문이 한 줄씩 늘면 빈 높이는 늘지 않는다(단조)
+  const fills = [1, 4, 8, 12].map((n) => f.letterBlocks({ ...base, body: Array.from({ length: n }, (_, i) => `문단 ${i}`).join("\n\n") })[0].fill);
+  assert.ok(fills.every((x, i) => i === 0 || x <= fills[i - 1]), String(fills));
   assert.deepEqual(fillGap([{ t: "gap", lines: 100 }], []), { t: "gap", lines: 0 });
   const text = blocksText(short);
   assert.ok(text.includes("수신자 : 의장") && text.includes("(경유)\n") && !text.includes("(경유) :"), text);
@@ -722,9 +797,9 @@ test("사업계획서 Word: 표지 → 목차 → (쪽 번호 1부터) 기구표
   const out = planDocBlocks(req, server, "2026-11-28");
   const cover = out[0];
   assert.equal(cover.t, "cover");
-  assert.deepEqual(cover.lines, ["2026년도 2학기 6차 중앙 정기총회", "(컴퓨터공학과 학생회 「체육대회」 사업안 및 예산안)"]);
+  assert.deepEqual(cover.lines, ["2026년도 2학기 6차 중앙 정기총회", "「체육대회」 사업안 및 예산안"]);
   assert.equal(cover.signer, "제43대 컴퓨터공학과 학생회");
-  assert.equal(cover.date, "2026. 11. 28");
+  assert.equal(cover.date, "2026. 11. 28."); // 공문서 날짜 꼴(마침표로 끝, 0 없음)
   const toc = out.find((b) => b.t === "toc");
   assert.deepEqual(toc.items.map((i) => `${i.text}:${i.page}`), [
     "Ⅰ. 기구표:1", "Ⅱ. 사업 계획서:2", "1. 전체 사업 계획서:2", "2. 세부 사업 계획서:3",
@@ -740,6 +815,77 @@ test("사업계획서 Word: 표지 → 목차 → (쪽 번호 1부터) 기구표
   assert.deepEqual(old.find((b) => b.t === "toc").items.map((i) => i.page), [1, 2]);
   const { blocksToDocument } = await import("../src/lib/office/docx.ts");
   assert.ok(blocksToDocument(out)); // 표지·목차·구역 나눔이 Word로 만들어진다
+});
+
+test("공문서 꼴: 날짜 '2026. 9. 2.', 표지 사업명은 중간에서 끊기지 않게, 이름 칸 너비는 문서 전체가 같고 세부 표는 쪽을 넘치게 늘리지 않는다", async () => {
+  const { officialDate, ASM, PAGE_BODY } = await import("../src/lib/office/blocks.ts");
+  const { coverTitle, planDocBlocks } = await import("../src/lib/office/forms.ts");
+  assert.equal(officialDate("2026-09-02"), "2026. 9. 2.");
+  assert.equal(officialDate("2026-12-17"), "2026. 12. 17.");
+  assert.equal(officialDate(""), "20    .     .     .");
+  assert.deepEqual(coverTitle("체육대회"), ["「체육대회」 사업안 및 예산안"]);
+  assert.deepEqual(coverTitle("기말고사 간식드리미"), ["「기말고사 간식드리미」", "사업안 및 예산안"]);
+
+  const c = (text, o = {}) => ({ text, bold: false, align: "left", span: 1, table: null, ...o });
+  const L = (t) => c(t, { bold: true, align: "center" });
+  const labels = (rows, widths = [16, 84]) => ({ t: "table", widths, header: [], rows });
+  const budget = { t: "table", widths: [18, 46, 18, 18], header: ["구분", "세부내용(개수)", "비용", "예산 출처"], rows: [[c("간식"), c("과자"), c("10,000원"), c("학생회비")]] };
+  const server = (steps) => [
+    { t: "heading", text: "Ⅱ. 사업 계획서" },
+    { t: "subheading", text: "1. 전체 사업 계획서" },
+    labels([[L("책임자"), c("학생회장 [이름]")], [L("참여자"), c("학우")]]),
+    { t: "subheading", text: "2. 세부 사업 계획서" },
+    { t: "para", text: "간식", bold: true },
+    labels([[L("시기"), c("2026. 12. 17.(목)")], [L("사업내용"), c(Array.from({ length: steps }, (_, i) => ` ${i + 1}) 준비 단계 ${i + 1}`).join("\n"))], [L("예산운영"), c("", { table: budget })]]),
+    { t: "heading", text: "Ⅲ. 예산운영 계획서" },
+    { t: "subheading", text: "2. 세부 예산 계획서" },
+  ];
+  const req = { org: "컴퓨터공학과 학생회", title: "간식", start: "2026-12-17" };
+  const label = (out) => out.filter((b) => b.t === "table" && !b.header.length && b.widths.length === 2);
+  const short = planDocBlocks(req, server(3), "2026-12-03");
+  for (const t of label(short)) assert.deepEqual(t.widths, [ASM.labelPct, 100 - ASM.labelPct]);
+  const fill = (out) => label(out).find((t) => t.rows.some((r) => r[0].text === "사업내용")).rows.find((r) => r[0].text === "사업내용")[1].lines ?? 0;
+  const few = fill(short);
+  // 짧으면 늘려 쪽을 채우되, 늘린 높이(줄 × 330)가 쪽 본문을 넘지 않는다
+  assert.ok(few > 3 && few * 330 < PAGE_BODY, few);
+  // 이미 쪽을 넘칠 만큼 길면 늘리지 않는다 (앞 쪽 아래가 비고 뒤 줄이 밀리던 문제)
+  assert.equal(fill(planDocBlocks(req, server(60), "2026-12-03")), 0);
+});
+
+test("사령: 인사명령 꼴 — 학과·학년·성명·직책, 任命/免職/辭意受理 표시, 다섯 명씩 쪽을 나누고 날짜·명의는 쪽마다", async () => {
+  const { appointBlocks, orderRole, gradeOf } = await import("../src/lib/office/forms.ts");
+  const { appointText } = await import("../src/lib/writer.ts");
+  const { blocksText } = await import("../src/lib/office/blocks.ts");
+  assert.equal(orderRole("사무국 재무과장"), "사무국\n재무과장");
+  assert.equal(orderRole("국장"), "국장");
+  assert.equal(gradeOf("3"), "3학년");
+  assert.equal(gradeOf("3 학년"), "3학년");
+  assert.equal(gradeOf(""), "");
+  const rows = [
+    { kind: "사의수리", role: "사무국 재무과장", name: "가나다", dept: "경영학과", grade: "4" },
+    { kind: "임명", role: "공보국장", name: "라마바", dept: "행정학과", grade: "3학년" },
+    { kind: "면직", role: "정임원", name: "사아자" },
+    ...Array.from({ length: 4 }, (_, i) => ({ kind: "임명", role: "정임원", name: `차카${i}` })),
+  ];
+  const [order] = appointBlocks({ org: "총학생회", date: "2025-09-02", head: "", rows });
+  assert.equal(order.t, "order");
+  assert.deepEqual(order.pages.map((p) => p.length), [5, 2]);
+  assert.equal(order.date, "2025. 9. 2.");
+  assert.equal(order.signer, "인하대학교 총학생회장");
+  const [quit, hire, fire] = order.pages[0];
+  assert.deepEqual([quit.dept, quit.grade, quit.role, quit.pre, quit.post], ["경영학과", "4학년", "사무국\n재무과장", "", "辭意受理\n사의수리"]);
+  assert.deepEqual([hire.grade, hire.pre, hire.post], ["3학년", "任命", ""]);
+  assert.equal(fire.post, "免職\n면직");
+  assert.match(blocksText([order]), /경영학과 {2}4학년 {2}가나다 {2}사무국 재무과장 {2}사의수리/);
+  assert.match(blocksText([order]), /행정학과 {2}3학년 {2}라마바 {2}공보국장 {2}임명/); // 글에서는 처분을 한글로
+  assert.match(appointText({ org: "총학생회", date: "2025-09-02", head: "", rows }), /경영학과 {2}4학년 {2}가나다 {2}사무국 재무과장 {2}사의수리[\s\S]*2025\. 9\. 2\./);
+  const { blocksToDocument } = await import("../src/lib/office/docx.ts");
+  const { Packer } = await import("docx");
+  const JSZip = (await import("jszip")).default;
+  const xml = await (await JSZip.loadAsync(await Packer.toBuffer(blocksToDocument([order])))).file("word/document.xml").async("string");
+  assert.match(xml, /w:val="double"/); // 겹줄 테두리
+  assert.match(xml, /辭/);
+  assert.doesNotMatch(xml, /PAGE/); // 쪽 번호 없음
 });
 
 test("작성자 정보: 계정별로 기구·대수를 기억하고, 빈 값으로 지난 값을 지우지 않는다", async () => {

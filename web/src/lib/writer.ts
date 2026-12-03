@@ -175,8 +175,14 @@ export type LetterInput = {
   attachments: string;
   from: string;
   drafter?: string; // 기안자 직위·이름 (예: 수석집행국장 홍길동)
-  contact?: string; // 꼬리 연락처 한 줄 (주소·전화·이메일)
-};
+  reviewer?: string; // 검토자 직위·이름 (선택)
+  approver?: string; // 결재권자(발신 명의) 이름 — 직위는 발신 명의에서
+  coop?: string; // 협조자
+} & Partial<Letterhead>;
+
+/** 기안문 끝 칸의 연락처 — 기구마다 거의 같아 계정별로 기억한다(lib/profile.ts) */
+export type Letterhead = { post: string; address: string; web: string; tel: string; fax: string; email: string; open: string };
+export const OPEN_KINDS = ["공개", "부분공개", "비공개"] as const;
 
 export function letterChecks(l: LetterInput): Check[] {
   const out: Check[] = [];
@@ -201,7 +207,8 @@ export function letterChecks(l: LetterInput): Check[] {
 /* ---------------------------------------------------------------- 사령 공고 */
 // 사령공개를 하지 않아 한 학기에 4개 단위가 처분을 받았다(2024-1 중앙 정기감사). 임면 공고문을 바로 만든다.
 
-export type AppointRow = { kind: "임명" | "사의수리"; role: string; name: string };
+/** dept·grade: 사령에 적는 학과·학년(인사명령 꼴) — 비워도 된다 */
+export type AppointRow = { kind: "임명" | "면직" | "사의수리"; role: string; name: string; dept?: string; grade?: string };
 export type AppointInput = { org: string; date: string; rows: AppointRow[]; head: string };
 
 export function appointChecks(a: AppointInput, org = ""): Check[] {
@@ -246,14 +253,17 @@ export function headOf(org: string): string {
 /** org: 화면 위 '우리 기구' — 양식의 기구 이름·공고하는 사람을 비워 두면 이것으로 채운다 */
 export function appointText(a: AppointInput, org = ""): string {
   const unit = a.org.trim() || org.trim();
-  const date = a.date ? a.date.replaceAll("-", ". ") + "." : "20  .  .  .";
-  const rows = a.rows.filter((r) => r.role.trim() || r.name.trim()).map((r) => `  ${r.kind}  ${r.role || "○○"}  ${r.name || "○○○"}`);
+  const date = a.date ? a.date.replace(/^(\d{4})-0?(\d{1,2})-0?(\d{1,2}).*/, "$1. $2. $3.") : "20  .  .  .";
+  const grade = (g = "") => (g.trim() ? `${g.replace(/\s*학년\s*$/, "").trim()}학년` : "");
+  const rows = a.rows
+    .filter((r) => r.role.trim() || r.name.trim())
+    .map((r) => "  " + [r.dept?.trim(), grade(r.grade), r.name || "○○○", r.role || "○○", r.kind].filter(Boolean).join("  "));
   return [
     `사령`,
     ``,
     `${josa(unit || "○○ 학생회", "은", "는")} 아래와 같이 임면하였음을 공고합니다.`,
     ``,
-    ...(rows.length ? rows : ["  임명  ○○  ○○○"]),
+    ...(rows.length ? rows : ["  ○○○  ○○  임명"]),
     ``,
     `효력 발생일: ${date}`,
     ``,

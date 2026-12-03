@@ -25,9 +25,132 @@ export type Block =
   | { t: "pagebreak" }
   /** 여기서부터 쪽 번호를 1로 다시 센다(앞쪽 표지·목차에는 번호를 달지 않는다) */
   | { t: "section" }
+  /** 사령(辭令) — 총학생회 인사명령 꼴: 쪽마다 겹줄 테두리 안에 '辭 令', 사람 줄, 날짜, 명의. pages는 쪽마다의 사람들 */
+  | { t: "order"; title: string; pages: OrderRow[][]; date: string; signer: string }
+  | LetterBlock
   | TableBlock;
 
+/** 공문(기안문) 한 통 — 행정업무규정 시행규칙 별지 제1호서식과 인하대학교 총학생회 발신공문(한컴)의 칸 배치를 그대로 따른다.
+ *  머리(마크·기관명) → 수신자·(경유)·참조·제목 → 가는 줄 → 본문(1. 가. 1) …) → 붙임 … 끝. → (쪽 아래) 발신 명의 → 회색 띠
+ *  → 기안자·검토자·결재권자 → 협조자 → 시행·접수 → 우·주소 / 홈페이지 → 전화·전송 / 전자우편 / 공개 구분.
+ *  fill: 발신 명의를 쪽 아래로 내리는 빈 높이(twip) — letterFill이 어림한다 */
+export type LetterBlock = {
+  t: "letter";
+  org: string;
+  to: string;
+  via: string;
+  cc: string;
+  title: string;
+  paragraphs: string[];
+  attachments: string[];
+  sender: string;
+  /** 수신자가 여럿이면 머리에 '수신자 참조', 발신 명의 아래에 이 목록 */
+  recipients: string[];
+  signers: { title: string; name: string }[];
+  coop: string;
+  issue: string;
+  receipt: string;
+  post: string;
+  address: string;
+  web: string;
+  tel: string;
+  fax: string;
+  email: string;
+  open: string;
+  fill: number;
+};
+
 export type TocItem = { text: string; level: 1 | 2; page: number };
+/** 사령 한 사람: 학과 | 학년 | 성명 | 앞 표시(任 命) | 직책 | 뒤 표시(辭意受理 / 사의수리) */
+export type OrderRow = { dept: string; grade: string; name: string; pre: string; role: string; post: string };
+
+/** 공문서 날짜 꼴 '2026. 9. 2.' — 행정업무규정처럼 마침표로 끝내고 0을 붙이지 않는다. 빈 값은 손으로 쓸 자리 */
+export function officialDate(iso: string): string {
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(iso || "");
+  return m ? `${m[1]}. ${Number(m[2])}. ${Number(m[3])}.` : "20    .     .     .";
+}
+
+/** 총회 자료 꼴(사업계획서) 표 글의 잰 값 — docx.ts가 그리고 forms.ts가 쪽 채움을 어림할 때 같은 값을 쓴다.
+ *  10pt 글 줄 높이 1.4배(280), 칸 위아래 여백 합 140, 줄 최소 높이 1.05cm, 안쪽 표 줄 0.8cm, 글자 한 자 평균 너비(한글·숫자 섞임) */
+export const ASM = { line: 280, pad: 140, rowMin: 600, innerRow: 454, charTwips: 190, labelPct: 19 } as const;
+/** A4 본문 너비(twip) — 여백 왼쪽 2cm·오른쪽 1.5cm (docx.ts MARGIN과 같다) */
+export const CONTENT_WIDTH = 11906 - 1134 - 851;
+
+/** 공문 꼴 잰 값(twip·반 포인트) — 총학생회 발신공문 PDF에서 잼: 본문 명조 12pt·줄 22pt, 머리 칸 줄 20pt, 발신 명의 20pt,
+ *  끝 칸 9pt 고딕·줄 17pt, 회색 띠 6pt. char: 12pt 글 한 자 평균 너비(한글·숫자 섞임 — 넉넉히) */
+export const LETTER = {
+  body: 24,
+  line: 440,
+  headLine: 400,
+  sender: 40,
+  foot: 18,
+  footLine: 340,
+  char: 235,
+  /** 단계마다 들여 쓰는 너비 — 한글 한 자 */
+  step: 240,
+  mast: 1250,
+  label: 820,
+  colon: 300,
+} as const;
+
+/** 공문 본문 줄의 단계 — 1. → 가. → 1) → 가) → (1) → (가) (행정업무운영 편람의 항목 순서). 글머리가 없으면 -1 */
+export function outlineLevel(line: string): number {
+  const s = line.trim();
+  if (DATE_START.test(s)) return -1; // '5. 8.(금) 14:00'은 날짜이지 항목이 아니다
+  if (/^\d{1,2}\.\s/.test(s)) return 0;
+  if (new RegExp(`^${HANGUL_SEQ}\\.\\s`).test(s)) return 1;
+  if (/^\d{1,2}\)\s/.test(s)) return 2;
+  if (new RegExp(`^${HANGUL_SEQ}\\)\\s`).test(s)) return 3;
+  if (/^\(\d{1,2}\)\s/.test(s)) return 4;
+  if (new RegExp(`^\\(${HANGUL_SEQ}\\)\\s`).test(s)) return 5;
+  return -1;
+}
+
+/** 항목 글머리로 쓰는 한글 순서(가·나·다 …) — '네. '·'끝. '은 글머리가 아니다 */
+export const HANGUL_SEQ = "[가나다라마바사아자차카타파하]";
+/** 날짜로 시작하는 줄('12. 17.(목)') */
+export const DATE_START = /^\d{1,2}\.\s*\d{1,2}\./;
+
+/** '- 아 래 -'·'-다음-' 같은 가운데 줄 */
+export const isNoticeLine = (line: string) => /^[-–]\s*(아\s*래|다\s*음)\s*[-–]$/.test(line.trim());
+
+/** 공문 한 쪽에서 발신 명의 위에 둘 빈 높이(twip). 본문이 길면 0 — 넘치느니 붙여 쓴다(두 줄 여유) */
+export function letterFill(b: Omit<LetterBlock, "fill">): number {
+  const per = (width: number) => Math.max(8, Math.floor(width / LETTER.char));
+  const lines = (text: string, width: number) => Math.max(1, Math.ceil([...text].length / per(width)));
+  const valueWidth = CONTENT_WIDTH - LETTER.label - LETTER.colon;
+  let h = LETTER.mast + 200;
+  h += [b.to || " ", "", b.cc, b.title || " "].reduce((n, v) => n + lines(v, valueWidth) * LETTER.headLine, 0) + 200;
+  for (const p of b.paragraphs) {
+    // 줄마다 그 단계의 들여쓰기만큼 좁아진다 (글머리 없는 줄은 바로 위 항목의 폭) — docx.ts outlineParas와 같은 규칙
+    let level = 0;
+    for (const raw of p.split("\n")) {
+      if (!raw.trim()) {
+        h += LETTER.line / 2;
+        continue;
+      }
+      const lv = outlineLevel(raw);
+      if (lv >= 0) level = lv;
+      h += lines(raw, CONTENT_WIDTH - LETTER.step * (level + 2)) * LETTER.line;
+    }
+  }
+  if (b.attachments.length) h += LETTER.line + b.attachments.reduce((n, a) => n + lines(a, CONTENT_WIDTH - 1400) * LETTER.line, 0);
+  // 발신 명의: 20pt에 자간까지 한 자 약 430twip — 길면 두 줄
+  const senderPer = Math.max(8, Math.floor(CONTENT_WIDTH / 430));
+  h += 600 + Math.ceil([...b.sender].length / senderPer) * LETTER.sender * 14 + 300;
+  if (b.recipients.length) h += lines(b.recipients.join(", "), CONTENT_WIDTH - 1000) * LETTER.line;
+  // 회색 띠(앞 80·선 120·뒤 220) + 끝 칸(주소·전자우편 줄은 길면 늘어난다, 9pt 한 자 약 180twip)
+  const footPer = Math.floor(CONTENT_WIDTH / 180);
+  const footRows = 3 + Math.ceil(([...`우 ${b.post} ${b.address}`].length + 6 + [...b.web].length) / footPer) + Math.ceil(([...`${b.tel}${b.fax}${b.email}`].length + 24) / footPer);
+  h += 460 + footRows * LETTER.footLine + 120;
+  return Math.max(0, PAGE_BODY - h - 2 * LETTER.line);
+}
+
+/** 칸 너비(twip)에 글이 몇 줄로 놓이는지 — 빈 줄은 반 줄 */
+export function wrapLines(text: string, width: number, charTwips: number = ASM.charTwips): number {
+  const per = Math.max(4, Math.floor(width / charTwips));
+  return text.split("\n").reduce((n, line) => n + (line.trim() ? Math.ceil([...line].length / per) : 0.5), 0);
+}
 
 export const cell = (text: string | number = "", o: Omit<Cell, "text"> = {}): Cell => ({ text: String(text), ...o });
 
@@ -79,6 +202,19 @@ export function blocksText(blocks: Block[]): string {
     else if (b.t === "rule") out.push("─".repeat(30));
     else if (b.t === "cover") out.push("인하대학교", b.org, "", ...b.lines, "", b.signer, b.date);
     else if (b.t === "toc") out.push("", "- 목차 -", ...b.items.map((i) => `${i.level === 2 ? "   " : ""}${i.text}  ${i.page}p`));
+    else if (b.t === "order")
+      out.push(
+        b.title,
+        "",
+        // 글에서는 처분을 한글로 맨 뒤에 (화면 공고문 appointText와 같은 순서)
+        ...b.pages
+          .flat()
+          .map((r) => [r.dept, r.grade, r.name, r.role.replaceAll("\n", " "), r.post ? r.post.split("\n").at(-1) : r.pre === "任命" ? "임명" : r.pre].filter(Boolean).join("  ")),
+        "",
+        b.date,
+        b.signer,
+      );
+    else if (b.t === "letter") out.push(...letterText(b));
     else if (b.t === "pagebreak" || b.t === "section") out.push("");
     else {
       if (b.t === "heading" && out.length) out.push("");
@@ -86,6 +222,27 @@ export function blocksText(blocks: Block[]): string {
     }
   }
   return out.join("\n");
+}
+
+/** 공문 → 복사용 글 (메일·메신저에 붙여도 칸 순서가 기안문과 같다) */
+function letterText(b: LetterBlock): string[] {
+  const join = (...parts: string[]) => parts.filter((p) => p.trim()).join("  ");
+  const out = [b.org, "", `수신자 : ${b.to}`, b.via ? `(경유) ${b.via}` : "(경유)", ...(b.cc ? [`참  조 : ${b.cc}`] : []), `제  목 : ${b.title}`, ""];
+  for (const p of b.paragraphs) out.push(p);
+  if (b.attachments.length) out.push("", `붙임  ${b.attachments.join("\n      ")}`);
+  out.push("", b.sender);
+  if (b.recipients.length) out.push(`수신자  ${b.recipients.join(", ")}`);
+  out.push(
+    "─".repeat(30),
+    b.signers.map((s) => join(s.title, s.name)).join("    "),
+    join("협조자", b.coop),
+    `${join("시행", b.issue)}    ${join("접수", b.receipt)}`,
+  );
+  // 연락처는 적은 것만 — 빈 칸 이름만 남은 줄은 글에서 보기 흉하다 (Word 파일은 칸 이름을 그대로 둔다)
+  const where = [join(b.post, b.address) && join("우", b.post, b.address), b.web].filter(Boolean).join("  / ");
+  if (where) out.push(where);
+  out.push([join(b.tel && `전화 ${b.tel}`, b.fax && `전송 ${b.fax}`), b.email, b.open].filter(Boolean).join("  / "));
+  return out;
 }
 
 /** A4 본문 높이(twip, 위 3cm·아래 2cm 여백)와 블록의 대략 높이 — 서명·시행 칸을 쪽 아래로 내릴 빈 줄 수를 정할 때만 쓴다.
@@ -106,6 +263,8 @@ export function roughHeight(blocks: Block[]): number {
     else if (b.t === "subheading") h += 650;
     else if (b.t === "rule") h += 330;
     else if (b.t === "cover" || b.t === "toc") h += PAGE_BODY;
+    else if (b.t === "order") h += PAGE_BODY * b.pages.length;
+    else if (b.t === "letter") h += PAGE_BODY - b.fill;
     else if (b.t === "gap") h += LINE * (b.lines ?? 1);
     else if (b.t === "para") h += textLines(b.text) * (b.small ? 270 : b.big ? 480 : LINE) + (b.big ? 400 : 100);
     else if (b.t === "table") {
