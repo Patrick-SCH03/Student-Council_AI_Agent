@@ -129,13 +129,15 @@ export default function ConfirmTable({
   onChange,
   onConfirm,
   onReset,
+  onBack,
   method,
   busy,
 }: {
   doc: BudgetDoc;
   onChange: (doc: BudgetDoc) => void;
   onConfirm: () => void;
-  onReset: () => void;
+  onReset?: () => void;
+  onBack?: () => void; // 결과에서 '읽어 온 표 고치기'로 열었을 때: 고친 것을 버리고 결과로 돌아간다
   method: "ai" | "rule";
   busy: boolean;
 }) {
@@ -191,13 +193,23 @@ export default function ConfirmTable({
         )}
       </div>
 
-      <div className="mt-7 flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-5">
-        <button type="button" onClick={onReset} disabled={busy} className={`${BTN_MD} ${BTN_SECONDARY}`}>
-          다른 문서
-        </button>
-        <button type="button" onClick={onConfirm} disabled={busy} className={`${BTN_MD} ${BTN_PRIMARY}`}>
-          {busy ? "점검하고 있어요…" : "점검하기"}
-        </button>
+      <div className="mt-7 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-5">
+        <p className="text-[12px] text-slate-500">{onBack ? "고친 숫자는 '다시 점검하기'를 눌러야 결과에 반영돼요." : ""}</p>
+        <div className="flex flex-wrap justify-end gap-2">
+          {onBack && (
+            <button type="button" onClick={onBack} disabled={busy} className={`${BTN_MD} ${BTN_SECONDARY}`}>
+              결과로 돌아가기
+            </button>
+          )}
+          {onReset && !onBack && (
+            <button type="button" onClick={onReset} disabled={busy} className={`${BTN_MD} ${BTN_SECONDARY}`}>
+              다른 문서
+            </button>
+          )}
+          <button type="button" onClick={onConfirm} disabled={busy} className={`${BTN_MD} ${BTN_PRIMARY}`}>
+            {busy ? "점검하고 있어요…" : onBack ? "다시 점검하기" : "점검하기"}
+          </button>
+        </div>
       </div>
     </section>
   );

@@ -1709,6 +1709,93 @@ def _():
     assert db.count_today() == chat_before, "AI 초안이 규정 질문 한도에 섞였다"
 
 
+@case("문서 검토 고치는 방법: 로그인·Origin 필요, 목업은 지적 설명, 문서에 없는 구절·새로 계산한 금액은 지우고, 연락처는 가림, 실패는 503 + 지표")
+def _():
+    from app import auth
+    from app.agents import claude_agents
+    from app.review import service as review_service
+
+    text = "2) 지출\n간식비 300,000원\n대관료 200,000원\n합계 450,000원\n담당 010-1234-5678"
+    finding = {"code": "expense_total", "level": "위반 소지", "title": "지출 합계가 항목 합과 달라요",
+               "detail": "문서 합계 450,000원 · 항목을 더하면 500,000원"}
+    doc = {"title": "간식 행사", "expense": [{"item": "간식비", "amount": 300000}, {"item": "대관료", "amount": 200000}], "expense_total": 450000}
+    body = {"finding": finding, "doc": doc, "text": text}
+    c = _https_client()
+    assert c.post("/api/review/fix", json=body, headers=_ORIGIN).status_code == 401
+    with patch.object(auth, "_google_signing_key", lambda _t: _KEY.public_key()):
+        c.post("/api/auth/google", json={"credential": _make_token(sub="fixer", email="fixer@inha.edu")}, headers=_ORIGIN)
+    assert c.post("/api/review/fix", json=body).status_code == 403  # Origin 없음
+
+    mock = c.post("/api/review/fix", json=body, headers=_ORIGIN)
+    assert mock.status_code == 200 and mock.json()["steps"][0].startswith("(목업)") and mock.json()["mock"], mock.text
+
+    seen = {}
+    answer = {}
+
+    async def fake(system, user, schema, **kw):
+        seen["user"] = user
+        return schema(**answer)
+
+    def ask(**kw):
+        answer.clear()
+        answer.update(kw)
+        with patch.object(review_service, "MOCK_MODE", False), patch.object(claude_agents, "structured", fake):
+            r = c.post("/api/review/fix", json=body, headers=_ORIGIN)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    out = ask(quote="합계 450,000원", revised="합계 500,000원", steps=["지출 표의 합계 칸을 500,000원으로 고쳐요.", "담당 010-9999-8888에 알려요."])
+    assert out["quote"] == "합계 450,000원" and out["revised"] == "합계 500,000원", out
+    assert "010-1234-5678" not in seen["user"] and "010-9999-8888" not in str(out), "연락처가 모델·결과에 남았다"
+    assert "<finding>" in seen["user"] and "500,000원" in seen["user"]
+    # 다른 점검 사항을 함께 보내면 모델이 보고, 그 숫자(서버가 셈한 값)도 쓸 수 있다
+    other = {"code": "headcount", "level": "보완 필요", "title": "갹출 금액이 인원 × 단가와 달라요", "detail": "300명 × 2,000원 = 600,000원"}
+    body = {**body, "others": [other]}
+    out = ask(quote="합계 450,000원", revised="합계 500,000원", steps=["갹출 금액을 600,000원으로 고치면 이 지적도 풀려요."])
+    assert "같은 문서의 다른 점검 사항" in seen["user"] and "갹출 금액이" in seen["user"], seen["user"]
+    assert out["steps"] == ["갹출 금액을 600,000원으로 고치면 이 지적도 풀려요."], out
+    assert c.post("/api/review/fix", json={**body, "others": [other] * 31}, headers=_ORIGIN).status_code == 422
+
+    # 문서에 없는 구절은 어디를 고치라는지 알 수 없다 → 구절·고친 글 모두 지움
+    out = ask(quote="총액 999원", revised="총액 500,000원", steps=["합계를 고쳐요."])
+    assert out["quote"] == "" and out["revised"] == "" and out["steps"] == ["합계를 고쳐요."], out
+    # 점검 결과·문서·표에 없는 금액(모델이 새로 셈한 값)은 내보내지 않는다 — '만' 단위도 같은 값으로 본다
+    out = ask(quote="합계 450,000원", revised="합계 480,000원", steps=["합계를 48만 원으로 고쳐요.", "합계를 50만 원으로 고쳐요."])
+    assert out["quote"] == "합계 450,000원" and out["revised"] == "" and out["steps"] == ["합계를 50만 원으로 고쳐요."], out
+    # 띄어 쓴 '만'·천/백 단위·한글 수·100 미만 '원'도 금액으로 대조한다 (Fable 리뷰 12-03)
+    out = ask(quote="합계 450,000원", revised="합계 48 만 원",
+              steps=["합계를 4천8백만 원으로 고쳐요.", "합계를 사십팔만 원으로 고쳐요.", "합계를 99원으로 고쳐요."])
+    assert out["revised"] == "" and out["steps"] == [], out
+    out = ask(quote="합계 450,000원", revised="합계 50 만 원",
+              steps=["합계를 50 만 원으로 고쳐요.", "합계 칸을 100% 다시 확인해요.", "합계를 4.5만 원으로 고쳐요."])
+    assert out["revised"] == "합계 50 만 원" and out["steps"] == ["합계를 50 만 원으로 고쳐요.", "합계 칸을 100% 다시 확인해요."], out
+    # 말줄임으로 이은 구절은 조각 하나가 문서에 있어도 받지 않는다 — 통째로 있어야 원문 인용이다
+    out = ask(quote="합계 450,000원 … 총액 999,999원", revised="합계 500,000원", steps=[])
+    assert out["quote"] == "" and out["revised"] == "", out
+    out = ask(quote="합계", revised="합계 500,000원", steps=[])
+    assert out["quote"] == "합계" and out["revised"] == "합계 500,000원", out
+    # 너무 긴 글은 자르지 않고 버린다 — 잘린 금액이 다른 금액이 되지 않게
+    out = ask(quote="합계 450,000원", revised="가" * 395 + " 500,000원", steps=["가" * 190 + " 500,000원으로 고쳐요."])
+    assert out["revised"] == "" and out["steps"] == [], out
+    # 남는 게 없으면 빈 결과 — 화면이 '초안을 만들지 못했어요'로 안내한다
+    out = ask(quote="", revised="", steps=["123,456원으로 고쳐요."])
+    assert out["steps"] == [] and not out["revised"] and not out["quote"], out
+
+    async def down(*a, **kw):
+        raise RuntimeError("overloaded")
+
+    chat_before = db.count_today()
+    with patch.object(review_service, "MOCK_MODE", False), patch.object(claude_agents, "structured", down):
+        fail = c.post("/api/review/fix", json=body, headers=_ORIGIN)
+    assert fail.status_code == 503 and "다시 시도" in fail.json()["detail"], fail.text
+    with db._connect() as conn:
+        rows = conn.execute("SELECT status FROM metrics WHERE route = 'review-fix' ORDER BY id").fetchall()
+    assert [r[0] for r in rows][-2:] == ["ok", "error"], rows
+    assert db.count_today() == chat_before, "고치는 방법이 규정 질문 한도에 섞였다"
+    huge = {**body, "finding": {**finding, "title": "가" * 400_000}}
+    assert c.post("/api/review/fix", json=huge, headers=_ORIGIN).status_code == 413
+
+
 @case("보안 점검(DoS): 긴 숫자열·공백 채운 엑셀 태그도 정규식이 선형으로 끝나고, 본문 상한은 선언 길이·청크 전송 모두 413")
 def _():
     import time

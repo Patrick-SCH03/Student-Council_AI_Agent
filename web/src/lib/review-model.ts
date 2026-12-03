@@ -42,13 +42,45 @@ export const ACCEPT_ATTR = ACCEPT.join(",");
 export const MAX_BYTES = 15 * 1024 * 1024;
 
 /** 올리기 전에 화면에서 거른다 (서버도 같은 검사를 한다) */
-export function fileProblem(file: File): string | null {
+export function fileProblem(file: { name: string; size: number }): string | null {
   const name = file.name.toLowerCase();
   if (name.endsWith(".xls") || name.endsWith(".doc"))
     return "예전 형식(.xls·.doc)은 읽지 못해요. 새 형식(.xlsx·.docx)이나 PDF로 저장해 올려 주세요.";
   if (!ACCEPT.some((ext) => name.endsWith(ext))) return "PDF·한글·워드·엑셀 파일만 올릴 수 있어요.";
   if (file.size > MAX_BYTES) return "파일이 너무 커요. 15MB 이하로 올려 주세요.";
   return null;
+}
+
+/** 고치는 방법: 고칠 원문 구절(문서에 있는 것만) → 고쳐 쓴 글, 할 일. quote가 비고 revised만 있으면 문서에 더할 글 */
+export type Fix = { quote: string; revised: string; steps: string[]; mock?: boolean };
+
+export const MAX_FILES = 5; // 한 번에 점검할 파일 수 (파일마다 하루 한도 1회)
+
+type PickedFile = { name: string; size: number; lastModified: number };
+
+/** 고른 목록에 파일을 더한다: 못 읽는 파일은 이유를 알리고, 같은 파일은 한 번만, MAX_FILES개까지 */
+export function addFiles<T extends PickedFile>(current: T[], incoming: T[], max = MAX_FILES): { files: T[]; problem: string | null } {
+  const files = [...current];
+  const problems: string[] = [];
+  for (const f of incoming) {
+    const p = fileProblem(f);
+    if (p) {
+      problems.push(`${f.name}: ${p}`);
+      continue;
+    }
+    if (files.some((x) => x.name === f.name && x.size === f.size && x.lastModified === f.lastModified)) continue;
+    if (files.length >= max) {
+      problems.push(`한 번에 ${max}개까지 점검할 수 있어요.`);
+      break;
+    }
+    files.push(f);
+  }
+  return { files, problem: problems.length ? problems.join(" ") : null };
+}
+
+/** 123456 → '121KB' */
+export function fileSize(bytes: number): string {
+  return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(bytes / 1024))}KB`;
 }
 
 export { won } from "./format.ts";

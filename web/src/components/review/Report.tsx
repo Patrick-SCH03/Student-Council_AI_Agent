@@ -1,12 +1,13 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
 
 import { useCopy } from "@/lib/useCopy";
 import { Spinner } from "@/components/chat/parts";
 import SaveButton from "@/components/workspace/SaveButton";
-import { type Finding, LEVELS, type Level, checklistTopic, reportText } from "@/lib/review";
-import { BTN_MD, BTN_PRIMARY, BTN_SECONDARY, BTN_SM, CARD, SECTION_TITLE } from "@/lib/ui";
+import { type Finding, type Fix, LEVELS, type Level, checklistTopic, reportText } from "@/lib/review";
+import { BTN_GHOST, BTN_MD, BTN_PRIMARY, BTN_SECONDARY, BTN_SM, CARD, SECTION_TITLE } from "@/lib/ui";
 
 const TONE: Record<Level, { card: string; badge: string }> = {
   "위반 소지": { card: "border-rose-200 bg-rose-50/50", badge: "bg-rose-600" },
@@ -17,7 +18,86 @@ const TONE: Record<Level, { card: string; badge: string }> = {
   "확인 필요": { card: "border-slate-200 bg-slate-50", badge: "bg-slate-500" },
 };
 
-function FindingItem({ f }: { f: Finding }) {
+export type FixFn = (f: Finding) => Promise<Fix>;
+
+type FixState = { name: "idle" } | { name: "loading" } | { name: "done"; fix: Fix } | { name: "error"; message: string };
+
+/** '고치는 방법': 누르면 AI가 고칠 원문 구절과 고쳐 쓴 글, 할 일을 보여 준다. 숫자는 서버가 점검 결과·문서에 있는 것만 남긴다 */
+function FixBox({ f, onFix }: { f: Finding; onFix: FixFn }) {
+  const [state, setState] = useState<FixState>({ name: "idle" });
+  const [copied, copyText] = useCopy();
+  const load = async () => {
+    setState({ name: "loading" });
+    try {
+      setState({ name: "done", fix: await onFix(f) });
+    } catch (e) {
+      setState({ name: "error", message: e instanceof Error ? e.message : "고치는 방법을 만들지 못했어요." });
+    }
+  };
+
+  if (state.name === "idle") {
+    return (
+      <button type="button" onClick={() => void load()} className={`mt-3 ${BTN_SM} ${BTN_SECONDARY}`}>
+        고치는 방법
+      </button>
+    );
+  }
+  if (state.name === "loading") {
+    return (
+      <p className="mt-3 flex items-center gap-2 text-[13px] text-slate-500" role="status">
+        <Spinner /> 문서에서 고칠 곳을 찾고 있어요
+      </p>
+    );
+  }
+  if (state.name === "error") {
+    return (
+      <p className="mt-3 flex flex-wrap items-center gap-2 text-[13px] text-rose-600" role="alert">
+        {state.message}
+        <button type="button" onClick={() => void load()} className={`${BTN_SM} ${BTN_SECONDARY}`}>
+          다시 시도
+        </button>
+      </p>
+    );
+  }
+  const { quote, revised, steps } = state.fix;
+  if (!quote && !revised && !steps.length) {
+    return <p className="mt-3 text-[13px] text-slate-500">이 점검 사항은 고쳐 쓸 초안을 만들지 못했어요. 위 설명을 보고 원문을 고쳐 주세요.</p>;
+  }
+  return (
+    <div className="mt-3 space-y-2.5 rounded-xl border border-slate-200 bg-white p-3.5">
+      {quote && (
+        <div>
+          <p className="text-[12px] font-semibold text-slate-500">문서의 이 부분을</p>
+          <p className="mt-1 whitespace-pre-wrap break-words rounded-lg bg-rose-50 px-3 py-2 text-[14px] text-rose-900">{quote}</p>
+        </div>
+      )}
+      {revised && (
+        <div>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[12px] font-semibold text-slate-500">{quote ? "이렇게 고쳐요" : "문서에 이 내용을 더해요"}</p>
+            <button type="button" onClick={() => copyText(revised)} className={`${BTN_SM} ${BTN_GHOST}`}>
+              {copied ? "복사했어요" : "고친 글 복사"}
+            </button>
+          </div>
+          <p className="mt-1 whitespace-pre-wrap break-words rounded-lg bg-emerald-50 px-3 py-2 text-[14px] font-medium text-emerald-900">{revised}</p>
+        </div>
+      )}
+      {steps.length > 0 && (
+        <div>
+          <p className="text-[12px] font-semibold text-slate-500">할 일</p>
+          <ol className="mt-1 list-decimal space-y-1 pl-5 text-[14px] leading-relaxed text-slate-800">
+            {steps.map((s, i) => (
+              <li key={i}>{s}</li>
+            ))}
+          </ol>
+        </div>
+      )}
+      <p className="text-[12px] text-slate-400">AI가 만든 초안이에요. 원문과 맞춰 보고 고쳐 주세요.</p>
+    </div>
+  );
+}
+
+function FindingItem({ f, onFix }: { f: Finding; onFix?: FixFn }) {
   const topic = checklistTopic(f);
   return (
     <li className={`rounded-2xl border p-4 ${TONE[f.level].card}`}>
@@ -43,6 +123,7 @@ function FindingItem({ f }: { f: Finding }) {
           법령 점검표 보기 →
         </Link>
       )}
+      {onFix && <FixBox f={f} onFix={onFix} />}
     </li>
   );
 }
@@ -55,11 +136,13 @@ export function FindingSections({
   notes,
   notesState,
   onRefreshNotes,
+  onFix,
 }: {
   findings: Finding[];
   notes: Finding[];
   notesState: NotesState;
   onRefreshNotes?: () => void;
+  onFix?: FixFn;
 }) {
   return (
     <>
@@ -68,7 +151,7 @@ export function FindingSections({
           <h3 className={`mt-6 ${SECTION_TITLE}`}>계산 점검</h3>
           <ul className="mt-2 space-y-2.5">
             {findings.map((f) => (
-              <FindingItem key={`${f.code}-${f.title}`} f={f} />
+              <FindingItem key={`${f.code}-${f.title}`} f={f} onFix={onFix} />
             ))}
           </ul>
         </>
@@ -87,7 +170,7 @@ export function FindingSections({
         (notes.length > 0 ? (
           <ul className="mt-2 space-y-2.5">
             {notes.map((f) => (
-              <FindingItem key={`${f.code}-${f.title}`} f={f} />
+              <FindingItem key={`${f.code}-${f.title}`} f={f} onFix={onFix} />
             ))}
           </ul>
         ) : (
@@ -115,19 +198,18 @@ export default function Report({
   notesState,
   onEdit,
   onReset,
+  onFix,
 }: {
   title: string;
   findings: Finding[];
   notes: Finding[];
   notesState: NotesState;
   onEdit: () => void;
-  onReset: () => void;
+  onReset?: () => void; // 여러 파일을 함께 점검할 땐 페이지 위쪽에서 한 번에 비운다
+  onFix?: FixFn;
 }) {
-  const [copied, copyText] = useCopy();
   const all = [...findings, ...notes];
   const counts = LEVELS.map((level) => [level, all.filter((f) => f.level === level).length] as const).filter(([, n]) => n > 0);
-
-  const copy = () => copyText(reportText(title, all));
 
   return (
     <section className={`p-5 sm:p-6 ${CARD}`}>
@@ -145,7 +227,11 @@ export default function Report({
         </div>
       )}
 
-      <FindingSections findings={findings} notes={notes} notesState={notesState} />
+      {onFix && all.length > 0 && (
+        <p className="mt-3 text-[13px] text-slate-500">점검 사항마다 &apos;고치는 방법&apos;을 누르면 고칠 문장과 고쳐 쓴 초안을 보여 줘요. 지적의 숫자가 원문과 다르면 아래 &apos;읽어 온 표 고치기&apos;로 먼저 맞춰 주세요.</p>
+      )}
+
+      <FindingSections findings={findings} notes={notes} notesState={notesState} onFix={onFix} />
 
       <div className="mt-7 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-5">
         <p className="text-[12px] text-slate-500">AI 점검은 참고용이에요.</p>
@@ -154,12 +240,11 @@ export default function Report({
             읽어 온 표 고치기
           </button>
           <SaveButton key={`${all.length}-${notesState}`} kind="review" title={title} text={reportText(title, all)} disabled={notesState === "loading"} />
-          <button type="button" onClick={copy} className={`${BTN_MD} ${BTN_SECONDARY}`}>
-            {copied ? "복사했어요" : "결과 복사"}
-          </button>
-          <button type="button" onClick={onReset} className={`${BTN_MD} ${BTN_PRIMARY}`}>
-            다른 문서
-          </button>
+          {onReset && (
+            <button type="button" onClick={onReset} className={`${BTN_MD} ${BTN_PRIMARY}`}>
+              다른 문서
+            </button>
+          )}
         </div>
       </div>
     </section>

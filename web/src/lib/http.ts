@@ -8,7 +8,8 @@ export async function request<T>(path: string, init: RequestInit, fallback: stri
   let res: Response;
   try {
     res = await fetch(`${API_BASE}${path}`, { credentials: "include", ...init });
-  } catch {
+  } catch (e) {
+    if (init.signal?.aborted) throw e; // 사용자가 취소했다 — 연결 오류로 알리지 않는다
     throw new Error("서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.");
   }
   if (!res.ok) throw new Error(await errorDetail(res, fallback));
