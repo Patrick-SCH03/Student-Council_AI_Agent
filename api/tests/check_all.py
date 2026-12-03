@@ -129,7 +129,7 @@ def _():
     from app.agents.schemas import RouteDecision
     seen = {}
 
-    async def classify(system, user, schema, max_tokens=16000):
+    async def classify(system, user, schema, max_tokens=16000, **kw):
         seen["prompt"] = user
         return RouteDecision(route="regulation", standalone_query='총학생회장의 처분', needs_precedents=False)
 
@@ -149,7 +149,7 @@ def _():
     from app.agents.schemas import RouteDecision
     seen = {}
 
-    async def classify(system, user, schema, max_tokens=16000):
+    async def classify(system, user, schema, max_tokens=16000, **kw):
         seen["prompt"] = user
         return RouteDecision(route="regulation", standalone_query='김테스트의 처분은 무엇인가', needs_precedents=False)
 
@@ -405,7 +405,7 @@ def _():
 
     seen = {}
 
-    async def classify(system, user, schema, max_tokens=16000):
+    async def classify(system, user, schema, max_tokens=16000, **kw):
         seen.update(schema=schema, max_tokens=max_tokens)
         return RouteDecision(route="general", standalone_query="오늘 날씨", needs_precedents=False)
 
@@ -423,6 +423,106 @@ def _():
         out = _run(gr.route_node({"query": "예산 변경 절차는?"}))
     assert out["route"] == "regulation", out
     assert sent == [{"fallback": "router_failed"}], sent
+
+
+@case("미리 검색(EARLY_RETRIEVE): 첫 질문만 분류와 나란히 원래 질문으로 찾고, 검색 단계는 다시 찾지 않는다 · 범위 밖·이어 묻기는 안 쓴다")
+def _():
+    import os
+
+    from app.agents import claude_agents as ca
+    from app.agents import graph as gr
+    from app.agents.schemas import RouteDecision
+
+    calls = []
+
+    async def search(q):
+        calls.append(q)
+        return {"reg_hits": ["r"], "audit_brief": [], "audit_full": []}
+
+    thinks = []
+
+    async def classify(system, user, schema, max_tokens=16000, think=True, **kw):
+        thinks.append(think)
+        return RouteDecision(route="regulation", standalone_query="다시 쓴 질문", needs_precedents=False)
+
+    env = {"EARLY_RETRIEVE": "1", "ROUTER_THINK": "0"}
+    with patch.dict(os.environ, env), patch.object(gr, "MOCK_MODE", False), \
+            patch.object(ca, "structured", classify), patch.object(gr, "_search", search):
+        out = _run(gr.route_node({"query": "예산 전용 절차는?", "history": []}))
+        assert calls == ["예산 전용 절차는?"] and out["early_hits"]["reg_hits"] == ["r"], (calls, out)
+        assert thinks == [False], thinks
+        hits = _run(gr.retrieve_node({**out, "query": "예산 전용 절차는?"}))
+        assert calls == ["예산 전용 절차는?"] and hits["reg_hits"] == ["r"], (calls, hits)
+
+        # 이어 묻기는 재작성한 질문이 필요하다 — 미리 찾지 않고 검색 단계가 재작성으로 찾는다
+        calls.clear()
+        out = _run(gr.route_node({"query": "그건요?", "history": [{"question": "q", "answer": "a"}]}))
+        assert "early_hits" not in out and calls == [], (calls, out)
+        _run(gr.retrieve_node({**out, "query": "그건요?"}))
+        assert calls == ["다시 쓴 질문"], calls
+
+    async def general(system, user, schema, **kw):
+        return RouteDecision(route="general", standalone_query="날씨", needs_precedents=False)
+
+    with patch.dict(os.environ, env), patch.object(gr, "MOCK_MODE", False), \
+            patch.object(ca, "structured", general), patch.object(gr, "_search", search):
+        out = _run(gr.route_node({"query": "오늘 날씨 어때?", "history": []}))
+    assert out["route"] == "general" and "early_hits" not in out, out
+
+    # 분류가 실제로 기다리는 동안 미리 검색이 끝나는 경우: 범위 밖이면 낮춘 검색도 폴백으로 세지 않고,
+    # 실패한 미리 검색의 예외는 가린 요약으로만 남긴다 (asyncio의 '읽지 않은 예외' 원문 출력 없음)
+    import asyncio
+    import gc
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+
+    async def slow_general(system, user, schema, **kw):
+        await asyncio.sleep(0.05)
+        return RouteDecision(route="general", standalone_query="날씨", needs_precedents=False)
+
+    async def slow_regulation(system, user, schema, **kw):
+        await asyncio.sleep(0.05)
+        return RouteDecision(route="regulation", standalone_query="다시 쓴 질문", needs_precedents=False)
+
+    async def degraded(q):
+        return {"reg_hits": [], "audit_brief": [], "audit_full": [], "degraded": True}
+
+    async def broken(q):
+        raise RuntimeError("검색 고장 010-1234-5678")
+
+    for fake, search_fn, route in ((slow_general, degraded, "general"), (slow_regulation, degraded, "regulation"),
+                                   (slow_general, broken, "general")):
+        sent, err, out_buf = [], io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, env), patch.object(gr, "MOCK_MODE", False), patch.object(ca, "structured", fake), \
+                patch.object(gr, "_search", search_fn), patch.object(ca, "_writer", return_value=sent.append), \
+                patch.object(gr, "_report_fallback", lambda stage: sent.append({"fallback": stage})), \
+                redirect_stderr(err), redirect_stdout(out_buf):
+            out = _run(gr.route_node({"query": "질문", "history": []}))
+            if out["route"] == "regulation":
+                _run(gr.retrieve_node({**out, "query": "질문"}))
+            gc.collect()
+        assert out["route"] == route, out
+        assert sent == ([{"fallback": "retrieve"}] if route == "regulation" else []), (route, sent)
+        assert "010-1234-5678" not in err.getvalue() + out_buf.getvalue(), (err.getvalue(), out_buf.getvalue())
+        assert "never retrieved" not in err.getvalue(), err.getvalue()
+
+    # 기본값(환경변수 없음)은 미리 검색·분류 생각 끔 (2026-12-03 A/B로 채택)
+    calls.clear()
+    thinks.clear()
+    with patch.dict(os.environ), patch.object(gr, "MOCK_MODE", False), \
+            patch.object(ca, "structured", classify), patch.object(gr, "_search", search):
+        for k in ("EARLY_RETRIEVE", "ROUTER_THINK", "ANALYSIS_THINK"):
+            os.environ.pop(k, None)
+        out = _run(gr.route_node({"query": "예산 전용 절차는?", "history": []}))
+        assert "early_hits" in out and thinks == [False], (out, thinks)
+
+    # 스위치를 끄면 예전처럼 분류 뒤 재작성한 질문으로 찾는다 (킬 스위치)
+    calls.clear()
+    thinks.clear()
+    with patch.dict(os.environ, {"EARLY_RETRIEVE": "0", "ROUTER_THINK": "1"}), patch.object(gr, "MOCK_MODE", False), \
+            patch.object(ca, "structured", classify), patch.object(gr, "_search", search):
+        out = _run(gr.route_node({"query": "예산 전용 절차는?", "history": []}))
+        assert "early_hits" not in out and calls == [] and thinks == [True], (calls, out, thinks)
 
 
 @case("Claude 종합 조정이 중간에 끊기면 받은 데까지에 안내를 붙여 완결한다 (요청 전체를 버리지 않음)")

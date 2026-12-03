@@ -67,6 +67,13 @@ class AgentState(TypedDict, total=False):
     final_markdown: str
     # 종합 조정이 중간에 끊겨 받은 데까지만 담았다 — 캐시하지 않고 지표에 따로 남긴다
     partial: bool
+    # 라우터와 나란히 원래 질문으로 미리 찾은 검색 결과 (첫 질문만, EARLY_RETRIEVE)
+    early_hits: dict
+
+
+def _on(name: str, default: str) -> bool:
+    """속도 스위치 — 호출 시점에 읽는다(A/B를 한 프로세스에서 번갈아 재야 한다). '0'이면 끔."""
+    return os.getenv(name, default) != "0"
 
 
 def _report_fallback(stage: str) -> None:
@@ -165,6 +172,29 @@ async def route_node(state: AgentState) -> AgentState:
     if find_private_name(query) or any(find_private_name(h.get("answer", "")) for h in history):
         return _refuse_private_name(query)
 
+    # 첫 질문은 재작성할 맥락이 없다 — 분류를 기다리지 않고 원래 질문으로 검색을 먼저 시작한다
+    # (검색 평가셋도 원래 질문으로 잰다). 범위 밖이면 결과를 버린다(임베딩 1회, 비용 무시할 만함).
+    early = asyncio.create_task(_search(query)) if not history and _on("EARLY_RETRIEVE", "1") else None
+    try:
+        out = await _classify(query, history)
+        if early is not None and out.get("route") == "regulation":
+            try:
+                out["early_hits"] = await early
+            except Exception as e:  # noqa: BLE001 - 미리 찾기가 실패하면 검색 노드가 다시 찾는다
+                print(f"미리 검색 실패, 검색 단계에서 다시 찾음: {brief(e)}")
+        return out
+    finally:
+        # 범위 밖·실명 거절·분류 중 취소 모두 여기서 버린다 (쓰지 않을 검색이 남지 않게)
+        if early is not None:
+            if not early.done():
+                early.cancel()
+            elif not early.cancelled() and (err := early.exception()):
+                # 읽지 않은 예외는 asyncio가 원문 그대로 찍는다 — 가린 요약만 남긴다
+                print(f"미리 검색 실패(쓰지 않음): {brief(err)}")
+
+
+async def _classify(query: str, history: list[dict]) -> dict:
+    """질문 분류 + 독립 질문 재작성 (실명 검사는 route_node 입구에서 끝났다)."""
     if MOCK_MODE:
         keywords = ("학생회", "규정", "예산", "감사", "회계", "회비", "지원금", "선거")
         text = query + " ".join(h.get("question", "") for h in history)
@@ -176,7 +206,7 @@ async def route_node(state: AgentState) -> AgentState:
     try:
         # 분류 + 한 문장 재작성뿐이라 출력이 짧다 — max_tokens를 낮게 둬 지연 상한을 묶는다
         decision: RouteDecision = await claude_agents.structured(
-            prompts.ROUTER_SYSTEM, user, RouteDecision, max_tokens=1024
+            prompts.ROUTER_SYSTEM, user, RouteDecision, max_tokens=1024, think=_on("ROUTER_THINK", "0")
         )
     except Exception as e:  # noqa: BLE001 - 라우터 실패가 전체 응답을 막지 않도록
         # 분류가 안 되면 규정 경로로 보낸다. 규정 질문을 잘라내는 것보다
@@ -200,13 +230,16 @@ async def route_node(state: AgentState) -> AgentState:
     }
 
 
-async def retrieve_node(state: AgentState) -> AgentState:
-    """두 에이전트가 쓸 검색을 한 번에 수행한다.
+async def _search(query: str) -> dict:
+    """두 에이전트가 쓸 검색을 한 번에 수행한다 (규정·감사 선례·감사 처분 + 인접 청크).
 
     검토·감사 노드가 각자 돌리면 같은 질의로 같은 규정 검색을 두 번 하게 되어,
     임베딩 호출과 BM25 순회가 그대로 중복된다.
+
+    키워드로 낮췄으면 "degraded"를 돌려주고 기록은 검색 노드가 한다 — 미리 찾은 뒤 범위 밖으로 버린
+    요청이 폴백으로 잡히지 않게.
     """
-    query = state.get("standalone_query") or state["query"]
+    degraded = False
     # 같은 질의를 쓰는 두 검색이 각각 임베딩 API를 부르지 않도록 한 번만 임베딩한다.
     # (임베딩 호출 감소는 무료 티어 분당 쿼터 초과 확률도 함께 낮춘다)
     try:
@@ -216,7 +249,7 @@ async def retrieve_node(state: AgentState) -> AgentState:
         # 2026-10-24 임베딩 API가 막히자 답변까지 전부 실패했다. 키워드(BM25)만으로도
         # 조항 번호·용어가 맞는 근거는 찾으므로, 응답을 멈추기보다 낮춰서 이어간다.
         print(f"질의 임베딩 실패, 키워드 검색만으로 진행: {brief(e)}")
-        _report_fallback("retrieve")
+        degraded = True
         query_vec, keyword_only = None, True
 
     def searches(vec: list[float] | None, only_keywords: bool):
@@ -235,13 +268,22 @@ async def retrieve_node(state: AgentState) -> AgentState:
         if keyword_only:
             raise
         print(f"벡터 검색 실패, 키워드 검색만으로 진행: {brief(e)}")
-        _report_fallback("retrieve")
+        degraded = True
         reg_hits, audit_brief, audit_full = await searches(None, True)
     # 한 사안에 대한 처분이 여러 건이면 보고서에 연속으로 나열된다.
     # 인접 청크를 붙여야 목록 일부만 답변되는 일을 막을 수 있다.
     audit_full = await asyncio.to_thread(
         store.expand_neighbors, audit_full, 1, NEIGHBOR_TOP_N
     )
+    return {"reg_hits": reg_hits, "audit_brief": audit_brief, "audit_full": audit_full, "degraded": degraded}
+
+
+async def retrieve_node(state: AgentState) -> AgentState:
+    # 라우터와 나란히 미리 찾았으면 그대로 쓴다 — 목록은 판례 확장이 덧붙이므로 복사해 둔다
+    found = state.get("early_hits") or await _search(state.get("standalone_query") or state["query"])
+    if found.get("degraded"):
+        _report_fallback("retrieve")
+    reg_hits, audit_brief, audit_full = list(found["reg_hits"]), list(found["audit_brief"]), list(found["audit_full"])
 
     # 인용 그래프 1-hop 확장 — 근거 조항의 판례를 문서 경계를 넘어 모은다.
     # 일반 질의에서도 게이트가 98% 열려 전역 상시 적용은 비용(+7원)·지연(+2초)
@@ -290,7 +332,7 @@ async def reviewer_node(state: AgentState) -> AgentState:
 
     user = prompts.REVIEWER_USER.format(query=_plain(query), regulations=_format_hits(hits))
     result: ReviewerResult = await claude_agents.structured(
-        prompts.REVIEWER_SYSTEM, user, ReviewerResult, max_tokens=claude_agents.ANSWER_TOKENS
+        prompts.REVIEWER_SYSTEM, user, ReviewerResult, max_tokens=claude_agents.ANSWER_TOKENS, think=_on("ANALYSIS_THINK", "0")
     )
     result = result.model_copy(update={"citations": _cited(result.citations, hits)})
     return {"reviewer": result, "citations": result.citations}
@@ -324,7 +366,7 @@ async def auditor_node(state: AgentState) -> AgentState:
         audit_records=_format_hits(audit_hits),
     )
     result: AuditorResult = await claude_agents.structured(
-        prompts.AUDITOR_SYSTEM, user, AuditorResult, max_tokens=claude_agents.ANSWER_TOKENS
+        prompts.AUDITOR_SYSTEM, user, AuditorResult, max_tokens=claude_agents.ANSWER_TOKENS, think=_on("ANALYSIS_THINK", "0")
     )
     result = result.model_copy(update={"citations": _cited(result.citations, reg_hits + audit_hits)})
     return {"auditor": result, "citations": result.citations}
