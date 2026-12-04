@@ -74,7 +74,14 @@ class AuditorResult(BaseModel):
 
 
 def overall_risk(reviewer: ReviewerResult | None, auditor: AuditorResult | None) -> RiskLevel:
-    """두 에이전트의 enum 판정 중 더 높은 쪽을 최종 위험도로 채택한다."""
+    """두 에이전트의 enum 판정 중 더 높은 쪽을 최종 위험도로 채택한다.
+
+    과거 처분 기록을 묻는 질문(기록 조회)은 규정 검토의 판정만 쓴다 — 감사 쪽이 기록 속 처분 수위를 위험도로
+    옮겨 적는 일이 잦았다(평가 notice-apl-budget-stop '보통'). 규정 검토가 기록 조회인데도 높게 봤으면(행위가 섞인
+    질문) 그대로 둔다. 기준·절차 질문은 손대지 않는다 — '감사를 방해하면?'처럼 가정한 행위가 기준 질문으로 분류된다.
+    """
+    if reviewer and reviewer.question_type == QuestionType.RECORD:
+        return reviewer.risk_level
     levels = []
     if reviewer:
         levels.append(reviewer.risk_level)

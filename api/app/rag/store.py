@@ -319,6 +319,7 @@ def _build_bm25() -> dict:
         "postings": postings,
         "lengths": lengths,
         "avgdl": (sum(lengths) / len(lengths)) if lengths else 1.0,
+        "sources": {m.get("source_file", "") for m in metas},
     }
 
 
@@ -354,7 +355,12 @@ _TERM_MAP: list[tuple[re.Pattern, tuple[str, ...]]] = [
     (re.compile(r"(?:자산|재정)\s*(?:공개|현황|게시)"), ("총유재산", "재정수지")),
     # 감사 결과 공고의 처분 이름(예산집행정지·견책·정직 건의) — 하나만 물어도 감사처분 세칙의 처분 조항·별표가 함께 걸리게.
     # '정직하게·정직한'(바르고 곧음)·'정직원'(정규 직원)은 넓히지 않는다
-    (re.compile(r"견책|정직(?![하히성한함원])|강등|해임\s*건의|(?:예산|집행)\s*정지"), ("예산집행정지", "견책", "정직", "강등")),
+    # '어떤 처분을 받을 수 있나요?'·'처분 종류'처럼 종류를 물어도 같은 말을 더한다 — 제4조(감사 처분의 종류)가 정직·강등·
+    # 예산집행정지를 함께 담아 위로 오른다(이전엔 8위 안에 없어 답이 별표의 '견책'에만 기댔다)
+    # 재산·물품을 처분(매각·폐기)하는 질문, '가처분'·'행정처분'은 넓히지 않는다
+    (re.compile(r"견책|정직(?![하히성한함원])|강등|해임\s*건의|(?:예산|집행)\s*정지"
+                r"|^(?!.*(?:재산|자산|물품|비품|매각|폐기|가처분|행정\s*처분)).*"
+                r"(?:(?:어떤|무슨)\s*(?:감사\s*)?처분|처분\S{0,2}\s*(?:종류|유형))"), ("예산집행정지", "견책", "정직", "강등")),
 ]
 
 
@@ -364,8 +370,37 @@ def _expand_terms(query: str, vocab) -> set[str]:
     return {t for t in vocab for w in words if t.startswith(w)}
 
 
-def _keyword_search(query: str, k: int, doc_type: str | None) -> list[tuple[str, dict]]:
-    """BM25 점수 상위 청크를 (본문, 메타) 목록으로 반환한다.
+_SEMESTER_RES = (
+    re.compile(r"(?<!\d)(?:20)?(\d{2})\s*(?:학년도|년도?)\s*([12])\s*학기"),  # 2024학년도 1학기 · 24년 1학기
+    # 24-1 · 2024-1 ('제24-1조'·'2024-1-15'·'24-1,000원'·'24-1차'·'24-2쪽'은 아니다)
+    re.compile(r"(?<![\d제])(?:20)?(\d{2})-([12])(?![\d,.\-조차쪽항호번])"),
+)
+
+
+_UNIT_END = r"(?=[^가-힣]|$|(?:은|는|이|가|의|에|에서|에서는|을|를|도|만|과|와|으로|로)(?![가-힣]))"  # 기구 이름 뒤엔 조사만
+
+
+def named_audit_docs(query: str, source_files) -> set[str]:
+    """질문이 학기('2024학년도 1학기'·'24-1')로 가리킨 감사 문서 이름들. 기구 이름('중앙'·'문과대학')도 있으면 그 기구만.
+
+    청크 본문에는 학기·기구가 안 적힌 경우가 많아(문서 이름에만 있음), '2024학년도 1학기 중앙 정기감사'가
+    24-2·23-1 중앙 보고서에 밀리던 일(평가 audit-central-2024)을 문서 이름으로 바로잡는다. 학기가 없으면 빈 집합 —
+    기구 이름만으로는 넓히지 않는다('중앙'은 '중앙운영위원회' 같은 말에도 들어 있다).
+    """
+    semesters = {f"{m.group(1)}-{m.group(2)}" for pat in _SEMESTER_RES for m in pat.finditer(query)}
+    if not semesters:
+        return set()
+    docs = {s for s in source_files if s[:4] in semesters and classify_doc(s) == "audit"}
+    units = {s: re.split(r"[_ ]", s[5:], maxsplit=1)[0] for s in docs}
+    # 기구 이름이 다른 말의 일부면 안 된다: '항공과대학'의 '공과대학', '중앙선거관리위원회'·'중앙운영위원회'의 '중앙'
+    said = {u for u in units.values() if u and re.search(rf"(?<![가-힣]){re.escape(u)}{_UNIT_END}", query)}
+    return {s for s, u in units.items() if u in said} if said else docs
+
+
+def _keyword_search(
+    query: str, k: int, doc_type: str | None, sources: set[str] | None = None
+) -> list[tuple[str, dict]]:
+    """BM25 점수 상위 청크를 (본문, 메타) 목록으로 반환한다. sources를 주면 그 문서의 청크만.
 
     인덱스 번호가 아니라 본문을 돌려준다. 번호를 돌려주면 호출 측이 다시 읽는
     인덱스가 그 사이 재구축돼 다른 청크를 가리킬 수 있다 (업로드·삭제와 동시 실행).
@@ -393,9 +428,11 @@ def _keyword_search(query: str, k: int, doc_type: str | None) -> list[tuple[str,
                 tf + _BM25_K1 * norm
             )
 
+    metas = index["metas"]
     if doc_type:
-        metas = index["metas"]
         scores = {i: s for i, s in scores.items() if metas[i].get("doc_type") == doc_type}
+    if sources is not None:
+        scores = {i: s for i, s in scores.items() if metas[i].get("source_file") in sources}
     top = sorted(scores, key=scores.get, reverse=True)[:k]
     return [(docs[i], index["metas"][i]) for i in top]
 
@@ -484,6 +521,13 @@ def search(
 
     for rank, (text, m) in enumerate(keyword_hits):
         _add((m.get("doc_id"), m.get("chunk_index")), text, m, rank)
+
+    # 질문이 학기·기구로 가리킨 감사 문서는 그 문서 안에서 키워드 순위를 한 줄 더 매겨 RRF에 더한다
+    if doc_type == "audit":
+        named = named_audit_docs(query, _get_bm25().get("sources", ()))
+        if named:
+            for rank, (text, m) in enumerate(_keyword_search(query, pool, doc_type, named)):
+                _add((m.get("doc_id"), m.get("chunk_index")), text, m, rank)
 
     ranked = sorted(fused.values(), key=lambda e: e["score"], reverse=True)
     ordered = _diversify(ranked, k, max_per_source)

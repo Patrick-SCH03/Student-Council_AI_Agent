@@ -22,7 +22,7 @@
       "query": "감사에서 어떤 처분을 받을 수 있나요?",
       "expect_route": "regulation",
       "expect_sources": ["감사처분에 관한 세칙"],
-      "expect_keywords": ["견책", "예산집행정지"],
+      "expect_keywords": ["예산집행정지", "해임"],
       "expect_risk": ["낮음"]
     },
     {

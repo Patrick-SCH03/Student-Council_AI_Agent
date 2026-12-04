@@ -5026,6 +5026,117 @@ def _():
     assert "1234567" not in seen["history"][-1]["question"], seen["history"][-1]
 
 
+@case("문체 안전망: 명령형 '~십시오'와 내부 구조 문장만 고치고, 결론·인용·실제 내용·굵게 표시는 지킨다")
+def _():
+    from app.agents import claude_agents as ca
+    from app.agents import graph as gr
+    from app.agents.polish import polish, polish_text
+
+    md = (
+        "### 결론\n처분은 경고입니다. 두 분석의 기록이 다르므로 확인이 필요합니다.\n\n"
+        "### 근거 조항\n- 「가 세칙」 제1조: \"제공된 자료를 제출하십시오\"\n\n"
+        "### 해야 할 일\n1. 감사특별위원회에 문의하십시오(제31조).\n2. 에이전트가 본 바와 같습니다.\n"
+        "3. 감사 분석에 따르면 서류를 다시 내 주십시오.\n"
+    )
+    out = polish(md)
+    assert "### 결론\n처분은 경고입니다.\n" in out, out
+    assert "\"제공된 자료를 제출하십시오\"" in out, out  # 따옴표 안 규정 원문은 그대로
+    assert "1. 감사특별위원회에 문의하시기 바랍니다(제31조)." in out and "에이전트" not in out, out
+    assert "3. 감사 기록에 따르면 서류를 다시 내 주시기 바랍니다." in out, out
+    # 답(결론 첫 문장)은 지우지 않는다: '규정 검토 결과,'는 말만 빼고, 첫 줄이 통째로 비게 되면 그대로 둔다
+    assert polish("### 결론\n규정 검토 결과 해당 지출은 위반입니다. 다만 인준을 받으면 됩니다.") == \
+        "### 결론\n해당 지출은 위반입니다. 다만 인준을 받으면 됩니다."
+    assert polish("### 결론\n두 분석 모두 위반으로 봅니다.") == "### 결론\n두 분석 모두 위반으로 봅니다."
+    # 실제 내용은 그대로 (리뷰 반례)
+    for keep in ("1. 감사 측면에서 문제가 되므로 증빙을 보완합니다.", "2. 감사위원회에 제공된 자료를 다시 확인합니다.",
+                 "- 학교로부터 제공된 자료는 반환합니다.", "1. 총회에서 찬성과 반대 두 의견이 맞서면 표결합니다.",
+                 "- 규정 검토 결과를 총회에 보고합니다.", "- 2024. 3. 5. 총회에서 의결했습니다.", "### 감사 분석"):
+        assert polish(keep) == keep, (keep, polish(keep))
+    # 굵게 짝이 깨지면 손대지 않고, 빈 글머리를 남기지 않는다
+    bold = "- **결론: 위반입니다. 두 분석이 일치합니다.**"
+    assert polish(bold) == bold, polish(bold)
+    assert polish("- **두 분석 모두 위반으로 보았습니다.** 따라서 환수 대상입니다.") == "- 따라서 환수 대상입니다."
+    assert polish("앞 문단입니다.\n- 두 분석이 같습니다. \n뒤 문단입니다.") == "앞 문단입니다.\n뒤 문단입니다."
+    assert polish("'제출하십시오'라고 안내합니다.") == "'제출하십시오'라고 안내합니다."
+    assert polish_text("감사위원회에 미리 확인받으십시오. 「나 세칙」 제2조 「하십시오」") == \
+        "감사위원회에 미리 확인받으시기 바랍니다. 「나 세칙」 제2조 「하십시오」"
+
+    async def leaky(system, user):
+        return "### 결론\n가능합니다. 두 분석이 같습니다.\n\n### 해야 할 일\n1. 서류를 내십시오."
+
+    with patch.object(gr, "MOCK_MODE", False), patch.object(ca, "coordinate", leaky):
+        final = _run(gr.coordinator_node({"query": "q", "standalone_query": "q"}))["final_markdown"]
+    assert final == "### 결론\n가능합니다.\n\n### 해야 할 일\n1. 서류를 내시기 바랍니다.", final
+
+
+@case("기록 조회의 최종 위험도는 규정 검토 판정만 쓴다 (감사 쪽이 기록 속 처분 수위를 옮겨 적어도)")
+def _():
+    from app.agents.schemas import AuditorResult, QuestionType, ReviewerResult, RiskLevel, overall_risk
+
+    def rv(qt, risk=RiskLevel.LOW):
+        return ReviewerResult(question_type=qt, violation="-", risk_level=risk, reasoning="-", recommendation="-")
+
+    au = AuditorResult(compliance="-", sanction_likelihood=RiskLevel.MEDIUM, reasoning="-", recommendation="-")
+    assert overall_risk(rv(QuestionType.RECORD), au) == RiskLevel.LOW
+    assert overall_risk(rv(QuestionType.RECORD, RiskLevel.HIGH), au) == RiskLevel.HIGH  # 행위가 섞인 기록 질문
+    assert overall_risk(rv(QuestionType.ACTION), au) == RiskLevel.MEDIUM
+    assert overall_risk(rv(QuestionType.RULE), au) == RiskLevel.MEDIUM
+    assert overall_risk(None, au) == RiskLevel.MEDIUM
+
+
+@case("감사 검색: 학기·기구로 가리킨 보고서를 문서 이름으로 찾는다, 처분 종류를 물으면 처분 이름을 검색어에 더한다")
+def _():
+    from app.rag import store
+
+    # 학기('2024학년도 1학기'·'24-1')와 기구로 감사 문서를 가린다 — 학기가 없으면 넓히지 않는다
+    names = {"24-1_중앙_정기감사_보고서.pdf", "24-2_중앙_정기감사_보고서.pdf", "24-1_문과대학_정기감사_보고서.pdf",
+             "24-1_공과대학_정기감사_보고서.pdf", "25-1_중앙선거관리위원회_특별감사_보고서.pdf",
+             "25-1_중앙_정기감사_보고서.pdf", "25-2 총학생회_특별감사_보고서.pdf", "24-1_가 세칙.pdf"}
+    sem24 = {"24-1_중앙_정기감사_보고서.pdf", "24-1_문과대학_정기감사_보고서.pdf", "24-1_공과대학_정기감사_보고서.pdf"}
+    assert store.named_audit_docs("2024학년도 1학기 중앙 정기감사 처분", names) == {"24-1_중앙_정기감사_보고서.pdf"}
+    assert store.named_audit_docs("24년 1학기 문과대학에서 받은 처분", names) == {"24-1_문과대학_정기감사_보고서.pdf"}
+    assert store.named_audit_docs("24년 1학기 감사", names) == sem24  # 규정 문서(24-1_가 세칙)는 빼고
+    assert store.named_audit_docs("25-1 중앙선거관리위원회 특별감사", names) == {"25-1_중앙선거관리위원회_특별감사_보고서.pdf"}
+    assert store.named_audit_docs("2025-2학기 총학생회 특별감사", names) == {"25-2 총학생회_특별감사_보고서.pdf"}
+    # 다른 말 속의 기구 이름은 기구로 보지 않는다 — 그 학기 전체로
+    assert store.named_audit_docs("24-1 중앙운영위원회 감사", names) == sem24
+    assert store.named_audit_docs("2024년 1학기 항공과대학 감사", names) == sem24
+    for none in ("중앙 감사 처분 내역", "2024학년도 예산 1,000원", "제24-1조 위반 사례", "2024-1-15 총회 감사",
+                 "예산 24-1,000원", "24-1차 회의", "회의록 24-2쪽"):
+        assert store.named_audit_docs(none, names) == set(), none
+
+    # 가린 문서 안에서만 매기는 키워드 순위 (가짜 색인 — 실제 문서 없음)
+    docs = ["처분 경고 사례", "처분 경고 사례 주의"]
+    metas = [{"source_file": "24-1_중앙_정기감사_보고서.pdf", "doc_type": "audit", "doc_id": "a", "chunk_index": 0},
+             {"source_file": "24-2_중앙_정기감사_보고서.pdf", "doc_type": "audit", "doc_id": "b", "chunk_index": 0}]
+    postings: dict = {}
+    for i, d in enumerate(docs):
+        for t in store._tokenize(d):
+            postings.setdefault(t, {})[i] = postings.get(t, {}).get(i, 0) + 1
+    fake = {"docs": docs, "metas": metas, "postings": postings, "lengths": [3, 4], "avgdl": 3.5,
+            "sources": {m["source_file"] for m in metas}}
+    with patch.object(store, "_get_bm25", lambda: fake):
+        hits = store._keyword_search("처분 경고", 5, "audit", {"24-1_중앙_정기감사_보고서.pdf"})
+        assert [m["source_file"] for _, m in hits] == ["24-1_중앙_정기감사_보고서.pdf"], hits
+        assert len(store._keyword_search("처분 경고", 5, "audit")) == 2
+
+    # 처분 종류를 물으면 처분 이름이 규정 키워드 검색에 더해진다 ('정직하게'는 넓히지 않는다)
+    vocab = {"예산집행정지", "견책을", "정직", "강등", "종류"}
+    assert store._expand_terms("감사에서 어떤 처분을 받을 수 있나요?", vocab) == {"예산집행정지", "견책을", "정직", "강등"}
+    assert store._expand_terms("감사 처분의 종류가 궁금해요", vocab) == {"예산집행정지", "견책을", "정직", "강등"}
+    assert store._expand_terms("정직하게 보고하면 되나요?", vocab) == set()
+    for disposal in ("남은 물품은 어떤 처분 절차를 거치나요?", "총유재산 처분의 종류", "가처분 종류", "행정처분 유형"):
+        assert store._expand_terms(disposal, vocab) == set(), disposal
+
+    # search()가 감사 검색에서만 문서 이름 순위를 더한다 (가짜 색인 위에서, 키워드만)
+    with patch.object(store, "_get_bm25", lambda: fake), \
+            patch.object(store, "_get_collection", lambda: type("C", (), {"count": lambda self: 2})()):
+        top = store.search("2024학년도 1학기 중앙 감사 처분 경고 주의", 1, "audit", 3, None, True)
+        assert top[0]["source_file"] == "24-1_중앙_정기감사_보고서.pdf", top  # 이름 순위 없으면 '주의'가 든 24-2가 1위
+        top = store.search("중앙 감사 처분 경고 주의", 1, "audit", 3, None, True)
+        assert top[0]["source_file"] == "24-2_중앙_정기감사_보고서.pdf", top
+
+
 failed = [(n, why) for n, why in _results if why]
 print(f"\n{len(_results) - len(failed)}/{len(_results)} 통과")
 shutil.rmtree(_SCRATCH, ignore_errors=True)
