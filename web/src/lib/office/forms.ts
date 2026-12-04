@@ -3,17 +3,13 @@
 // 손으로 채울 칸은 줄 높이를 두어 A4 한 쪽이 비어 보이지 않게 한다.
 
 import type { Minutes } from "../minutes-model.ts";
-import type { AppointInput, AppointRow, ChangeInput, IncidentInput, LetterInput, MeetingInput, PaymentInput, PledgeInput, ScholarInput } from "../writer.ts";
-import { josa, won } from "../format.ts";
+import type { AppointInput, AppointRow, ChangeInput, IncidentInput, LetterInput, PaymentInput, PledgeInput, ScholarInput } from "../writer.ts";
+import { won } from "../format.ts";
 import {
   changeNumbers,
   entryYear,
   headOf,
-  itemOutcome,
   maskName,
-  meetingHead,
-  meetingOpened,
-  outcomeLabel,
   reserveUse,
   rowsTotal,
   scholarAmount,
@@ -281,73 +277,6 @@ export function appointBlocks(a: AppointInput, org = ""): Block[] {
   }));
   const pages = Array.from({ length: Math.ceil(people.length / ORDER_PER_PAGE) }, (_, i) => people.slice(i * ORDER_PER_PAGE, (i + 1) * ORDER_PER_PAGE));
   return [{ t: "order", title: "辭\u3000\u3000令", pages, date: dotDate(a.date), signer: withSchool(a.head.trim() || headOf(unit) || "○○ 학생회장") }];
-}
-
-const WEEK = "일월화수목금토";
-/** '2026-09-02T18:00' → '2026. 9. 2.(수) 18:00' (시각이 없으면 날짜만, 비면 손으로 쓸 자리) */
-export function whenText(when: string): string {
-  if (!/^\d{4}-\d{2}-\d{2}/.test(when)) return `${blankDate}  :`;
-  const day = WEEK[new Date(Date.UTC(+when.slice(0, 4), +when.slice(5, 7) - 1, +when.slice(8, 10))).getUTCDay()];
-  const time = when.slice(11, 16);
-  return `${dotDate(when.slice(0, 10))}(${day})${time ? ` ${time}` : ""}`;
-}
-
-/** 회의 이름 앞에 기구 이름: '공과대학 대의원회' + '2학기 3차 정기총회' */
-const meetingTitleOf = (m: MeetingInput, org: string) => [m.body.trim() || org.trim(), m.name.trim() || "○○ 회의"].filter(Boolean).join(" ");
-
-/** 회의 공고 — 개회 공고(일시·장소·안건)와 결과 공고(재적·출석·안건별 표결·가결/부결). 인하광장 총회 공고 꼴 */
-export function meetingBlocks(m: MeetingInput, org = ""): Block[] {
-  const items = m.items.filter((i) => i.title.trim());
-  const list = items.length ? items : [{ title: "○○ 인준의 건", rule: "normal" as const, yes: null, no: null, abstain: null }];
-  const title = meetingTitleOf(m, org);
-  const head: Block[] = [masthead(m.body.trim() || org), { t: "title", text: m.kind === "notice" ? "개 회 공 고" : "결 과 공 고" }];
-  const end: Block[] = [
-    { t: "gap" },
-    { t: "para", text: m.posted ? dotDate(m.posted) : blankDate, align: "center" },
-    { t: "gap" },
-    { t: "para", text: withSchool(meetingHead(m, org)), align: "center", big: true },
-  ];
-  if (m.kind === "notice") {
-    const basis = m.level === "central" ? "「총대의원회칙」 제29조의2에 따라 " : m.level === "college" ? "「총대의원회칙」 제29조의2·제68조에 따라 " : "";
-    return [
-      ...head,
-      { t: "para", text: `${basis}${josa(title, "을", "를")} 아래와 같이 공고합니다.` },
-      { t: "gap" },
-      labelTable([
-        ["회 의 명", title],
-        ["일    시", whenText(m.when)],
-        ["장    소", m.place.trim() || "○○"],
-      ]),
-      { t: "subheading", text: "안건" },
-      table(["번호", "안건"], list.map((it, i) => [cell(i + 1, { align: "center" }), it.title.trim() || "○○"]), [10, 90]),
-      ...end,
-    ];
-  }
-  const seats = m.seats ?? 0;
-  const present = m.present ?? 0;
-  const mark = (n: number | null) => cell(n == null ? "" : n, { align: "center" });
-  return [
-    ...head,
-    { t: "para", text: `${title} 결과를 아래와 같이 공고합니다.` },
-    { t: "gap" },
-    labelTable([
-      ["회 의 명", title],
-      ["일    시", whenText(m.when)],
-      ["장    소", m.place.trim() || "○○"],
-      ["출    석", seats ? `재적 ${seats}명 중 ${present}명 출석` : "재적 ○명 중 ○명 출석"],
-    ]),
-    { t: "subheading", text: "의결 결과" },
-    table(
-      ["번호", "안건", "찬성", "반대", "기권", "결과"],
-      list.map((it, i) => {
-        // 개의 정족수를 못 채웠거나 숫자가 맞지 않으면 결과 칸을 비운다 — 점검과 같은 판단(meetingOpened·itemOutcome)
-        const r = meetingOpened(m) ? itemOutcome(it, seats, present) : null;
-        return [cell(i + 1, { align: "center" }), it.title.trim() || "○○", mark(it.yes), mark(it.no), mark(it.abstain), cell(r ? outcomeLabel(r) : "",{ align: "center", bold: true })];
-      }),
-      [8, 44, 11, 11, 11, 15],
-    ),
-    ...end,
-  ];
 }
 
 /** 봉사장학금 수령자 명단 — 동의한 사람만, 이름 한 글자 *, 세칙이 정한 다섯 칸만 (그 밖의 정보는 적지 않는다) */

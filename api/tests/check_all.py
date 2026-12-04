@@ -3281,6 +3281,13 @@ def _():
     assert _expand_terms("학생회장 선거 일정은?", vocab) == set()
     assert _expand_terms("학생회 구성원에게 회식비를 써도 되나요?", vocab) == set()  # Fable 리뷰
     assert _expand_terms("찬성표와 반대표가 같으면 어떻게 되나요?", vocab) == set()
+    # 감사 처분 이름: 하나만 물어도 처분 낱말 묶음으로, '정직하게'는 아니다
+    sanction = {"예산집행정지", "예산집행정지를", "견책", "견책처분", "정직", "강등"}
+    assert _expand_terms("예산 정지 받으면 며칠이에요?", sanction) == sanction
+    assert _expand_terms("견책 받으면 어떻게 돼요?", sanction) == sanction
+    assert _expand_terms("회계를 정직하게 해야 하나요?", sanction) == set()
+    assert _expand_terms("정직원 채용 규정은?", sanction) == set()
+    assert _expand_terms("정직 처분은 며칠까지예요?", sanction) == sanction
 
 
 @case("규정 메모 맥락: 계산 검사(합계·예비비) 결과도 '이미 나온 지적'으로 넘겨 같은 차이를 되풀이하지 않게 · 원문 조각은 금액 가운데서 자르지 않는다")
