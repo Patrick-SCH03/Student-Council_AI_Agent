@@ -228,6 +228,12 @@ def classify_doc(source_file: str) -> str:
     return "regulation"
 
 
+def is_notice_summary(source_file: str) -> bool:
+    """인하광장 감사 결과 공고를 처분 표로 옮긴 요약('…감사결과_공고요약.pdf') — 보고서 전문이 없는 단위·학기만.
+    근거 칸마다 조항을 적어 인용 횟수가 부풀므로, 판례 확장에서는 보고서 전문 뒤에 둔다."""
+    return "공고요약" in source_file
+
+
 def doc_title(source_file: str) -> str:
     """임베딩 제목용 문서 이름: '25-2 총학생회_특별감사_보고서.pdf' → '25-2 총학생회 특별감사 보고서'."""
     name = source_file[:-4] if source_file.lower().endswith(".pdf") else source_file

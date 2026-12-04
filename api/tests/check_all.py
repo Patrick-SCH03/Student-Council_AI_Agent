@@ -1076,6 +1076,43 @@ def _():
     assert ("감사보고서.pdf", "나세칙.pdf", "제1조") not in edges, "뒤쪽 명명이 앞 조항에 붙었다"
 
 
+@case("인용 그래프: 공고 요약은 인용이 많아도 보고서 전문 판례 뒤에 온다 (v3.9.2)")
+def _():
+    summary = "23-1_가단위_정기감사결과_공고요약.pdf"
+    assert store.classify_doc(summary) == "audit" and store.is_notice_summary(summary)
+    assert not store.is_notice_summary("23-1_가단위_정기감사_보고서.pdf")
+    only = "24-1_나단위_정기감사결과_공고요약.pdf"   # 제2조는 이 요약만 인용 — 하한 자리를 받아야 한다
+    docs = {
+        "documents": [
+            "제1조(목적) 이 세칙은 재정을 정한다.\n제2조(범위) 감사 범위를 정한다.",
+            "「가세칙」 제1조를 위반하였다.",
+            "「가세칙」 제1조 위반. 「가세칙」 제1조 위반. 「가세칙」 제1조 위반.",
+            "「가세칙」 제2조 위반.",
+        ],
+        "metadatas": [
+            {"source_file": "가세칙.pdf", "chunk_index": 0, "doc_type": "regulation"},
+            {"source_file": "감사보고서.pdf", "chunk_index": 0, "doc_type": "audit"},
+            {"source_file": summary, "chunk_index": 0, "doc_type": "audit"},
+            {"source_file": only, "chunk_index": 0, "doc_type": "audit"},
+        ],
+    }
+
+    class _Coll:
+        def get(self, **_kw):
+            return docs
+
+    with patch.object(citation_graph.store, "_get_collection", return_value=_Coll()):
+        g = citation_graph.build_graph()
+    seed = [{"source_file": "가세칙.pdf", "chunk_index": 0, "text": "", "doc_type": "regulation"}]
+    fake = lambda doc, idx: {"source_file": doc, "chunk_index": idx, "text": "", "doc_type": "audit"}  # noqa: E731
+    with patch.object(citation_graph, "get_graph", return_value=g), patch.object(citation_graph, "_chunk_text", side_effect=fake):
+        two = citation_graph.expand(list(seed), max_add=2)
+        all_ = citation_graph.expand(list(seed), max_add=5)
+    # 제1조: 인용 3회 요약보다 보고서가 먼저 / 제2조: 요약뿐이어도 하한 자리 / 제1조의 요약은 맨 뒤
+    assert [h["source_file"] for h in two[1:]] == ["감사보고서.pdf", only], two
+    assert [h["source_file"] for h in all_[1:]] == ["감사보고서.pdf", only, summary], all_
+
+
 @case("스트림 마스킹: 보류 길이보다 긴 이메일도 앞부분이 새지 않는다")
 def _():
     # 정규식 최대 길이에 가까운 주소(64+1+63+…)를 한 글자씩 — 고정 보류 길이로는 앞부분이 샜다

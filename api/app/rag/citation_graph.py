@@ -233,7 +233,8 @@ def expand(hits: list[dict], max_add: int = 10, per_edge: int = 3) -> list[dict]
                 cnt = rd.get("count", 1)
                 if citer[1] not in per_doc or cnt > per_doc[citer[1]][0]:
                     per_doc[citer[1]] = (cnt, citer)
-        return [n for _, n in sorted(per_doc.values(), key=lambda x: -x[0])]
+        # 보고서 전문이 먼저, 공고 요약은 자리가 남을 때만 (요약은 처분마다 조항을 적어 횟수가 부푼다)
+        return [n for _, n in sorted(per_doc.values(), key=lambda x: (store.is_notice_summary(x[1][1]), -x[0]))]
 
     # 조항별 후보 목록을 따로 유지한다. 전역 빈도순으로 뽑으면 한 청크에 여러
     # 조항이 담겼을 때 고빈도 조항의 판례가 예산을 독식해, 정작 질의의 다른
@@ -276,6 +277,9 @@ def expand(hits: list[dict], max_add: int = 10, per_edge: int = 3) -> list[dict]
         + cited_articles
         + fair_merge(list(fwd_lists.values()))
     )
+    # 공고 요약(보고서 전문 없는 단위·학기)은 보고서 후보를 다 넣고 자리가 남을 때만 — 요약만 인용한 조항의
+    # 하한 자리도 미룬다(12-04 실측: 하한을 남기면 판례 회수 40→39/41). 그 단위 질문은 감사 검색이 바로 찾는다
+    ordered = sorted(ordered, key=lambda n: store.is_notice_summary(n[1]))
 
     added: list[dict] = []
     for node in ordered:
