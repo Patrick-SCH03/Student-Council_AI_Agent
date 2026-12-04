@@ -1,0 +1,86 @@
+{
+  "description": "한 대화 안의 꼬리 질문 평가셋 (evaluate.py --chat). 대화마다 차례로 묻고, 앞 턴의 답을 화면처럼 이력으로 넘긴다. expect_standalone은 재작성된 독립 질의에 들어가야 할 말(그룹마다 '|'로 나눈 것 중 하나), forbid_standalone은 들어가면 안 되는 말(주제를 바꾼 뒤 앞 주제가 끌려오는지)이다. 기대 경로를 적지 않은 턴은 regulation이어야 한다.",
+  "conversations": [
+    {
+      "id": "chat-dinner",
+      "turns": [
+        {"query": "학생회비로 회식비 써도 돼?", "expect_sources": ["재정·회계 세칙"]},
+        {"query": "그럼 간식은?", "expect_standalone": ["간식", "학생회비|예산|학생회"]},
+        {"query": "한도 같은 것도 있어?", "expect_standalone": ["간식|식비|회식", "한도|상한|금액"]},
+        {"query": "증빙은 뭐 준비해?", "expect_standalone": ["증빙", "간식|식비|회식|식대"], "expect_sources": ["재정·회계 세칙"], "expect_keywords": ["증빙"]},
+        {"query": "만약 증빙 없이 써버리면?", "expect_standalone": ["증빙"], "expect_sources": ["감사처분에 관한 세칙", "재정·회계 세칙", "감사보고서", "감사_보고서"]},
+        {"query": "방금 말한 거 세 줄로 요약해줘", "expect_standalone": ["증빙"], "expect_lines": 3}
+      ]
+    },
+    {
+      "id": "chat-mt-alcohol",
+      "turns": [
+        {"query": "우리 과 학생회가 MT 때 학생회비로 술값 30만원을 결제했어. 문제 돼?"},
+        {"query": "영수증은 다 있어", "expect_standalone": ["술|주류", "영수증|증빙"]},
+        {"query": "감사에서 걸리면 어떤 처분 받아?", "expect_standalone": ["술|주류"], "expect_sources": ["감사처분에 관한 세칙", "감사보고서", "감사_보고서"]},
+        {"query": "과거에 비슷한 사례 있었어?", "expect_standalone": ["술|주류"], "expect_precedents": true, "expect_sources": ["감사보고서", "감사_보고서"]},
+        {"query": "지금이라도 할 수 있는 건 뭐야?", "expect_standalone": ["술|주류"]}
+      ]
+    },
+    {
+      "id": "chat-election",
+      "turns": [
+        {"query": "총학생회 선거운동은 언제부터 할 수 있어?", "expect_sources": ["선거에관한세칙"]},
+        {"query": "SNS로 미리 홍보하는 것도 안 돼?", "expect_standalone": ["선거", "SNS|온라인|홍보"], "expect_sources": ["선거에관한세칙"]},
+        {"query": "어기면 어떻게 돼?", "expect_standalone": ["선거", "위반|어기|제재|처분|사전"], "expect_sources": ["선거에관한세칙", "선거관리위원회칙"]},
+        {"query": "그건 누가 결정해?", "expect_standalone": ["선거"], "expect_sources": ["선거에관한세칙", "선거관리위원회칙"], "expect_keywords": ["선거관리위원회"]},
+        {"query": "이의 제기는 어떻게 해?", "expect_standalone": ["선거", "이의"], "expect_sources": ["선거에관한세칙", "선거관리위원회칙"]}
+      ]
+    },
+    {
+      "id": "chat-vacancy",
+      "turns": [
+        {"query": "총학생회장이 갑자기 그만두면 어떻게 돼?", "expect_sources": ["총학생회 조직 구성에 관한 세칙", "중앙학생회칙"]},
+        {"query": "부회장도 없으면?", "expect_standalone": ["부학생회장|부회장|부총학생회장","총학생회장|궐위|사퇴|공석|대행"]},
+        {"query": "보궐선거는 언제까지 해야 돼?", "expect_standalone": ["보궐", "총학생회장|회장"], "expect_sources": ["선거에관한세칙", "중앙학생회칙"]},
+        {"query": "그동안 예산은 쓸 수 있어?", "expect_standalone": ["예산", "대행|궐위|공석|보궐|회장"], "expect_sources": ["재정·회계 세칙"]},
+        {"query": "고마워!", "expect_route": "general", "forbid_keywords": ["범위를 벗어나"]}
+      ]
+    },
+    {
+      "id": "chat-budget-change",
+      "turns": [
+        {"query": "예산 항목을 바꾸려면 어떻게 해야 돼?", "expect_sources": ["재정·회계 세칙"]},
+        {"query": "총회 열 시간이 없으면?", "expect_standalone": ["예산"], "expect_sources": ["재정·회계 세칙"]},
+        {"query": "예비비로 처리하면 안 돼?", "expect_standalone": ["예비비"], "expect_sources": ["재정·회계 세칙"], "expect_keywords": ["예비비"]},
+        {"query": "예비비는 얼마까지 잡을 수 있어?", "expect_standalone": ["예비비"], "expect_sources": ["재정·회계 세칙"]},
+        {"query": "아 그리고 아까 말한 추경은 언제까지 해야 돼?", "expect_standalone": ["추가경정|추경"], "expect_sources": ["재정·회계 세칙"]}
+      ]
+    },
+    {
+      "id": "chat-audit-records",
+      "turns": [
+        {"query": "2024학년도 중앙 감사에서 어떤 처분이 있었어?", "expect_sources": ["감사보고서", "감사_보고서"]},
+        {"query": "그 중에 제일 무거운 건 뭐야?", "expect_standalone": ["2024|24", "처분"]},
+        {"query": "그 처분은 효력이 얼마나 가?", "expect_standalone": ["처분"], "expect_sources": ["감사처분에 관한 세칙", "감사보고서", "감사_보고서"]},
+        {"query": "그 처분에 불복할 수는 있어?", "expect_standalone": ["처분", "불복|이의|재심"], "expect_sources": ["감사처분에 관한 세칙", "감사에 관한 세칙"]},
+        {"query": "이런 처분 안 받으려면 평소에 뭘 챙겨야 해?", "expect_standalone": ["감사|처분"]}
+      ]
+    },
+    {
+      "id": "chat-receipt",
+      "turns": [
+        {"query": "카드 영수증을 잃어버렸어", "expect_sources": ["재정·회계 세칙"]},
+        {"query": "카드 사용 내역서로 대신해도 돼?", "expect_standalone": ["영수증|증빙", "카드"], "expect_sources": ["재정·회계 세칙"]},
+        {"query": "현금으로 낸 건?", "expect_standalone": ["현금", "영수증|증빙"], "expect_sources": ["재정·회계 세칙"]},
+        {"query": "간이영수증도 받아줘?", "expect_standalone": ["간이영수증"], "expect_sources": ["재정·회계 세칙"]},
+        {"query": "지금까지 말한 거 체크리스트로 정리해줘", "expect_standalone": ["영수증|증빙"], "expect_checklist": true}
+      ]
+    },
+    {
+      "id": "chat-topic-switch",
+      "turns": [
+        {"query": "유권해석이 뭐야?"},
+        {"query": "그건 누가 해?", "expect_standalone": ["유권해석"]},
+        {"query": "그거랑 별개로, 감사위원 임기는 몇 년이야?", "expect_standalone": ["감사위원", "임기"], "forbid_standalone": ["유권해석"], "expect_sources": ["감사에 관한 세칙", "중앙학생회칙"]},
+        {"query": "연임도 돼?", "expect_standalone": ["감사위원", "연임|중임|재임"], "forbid_standalone": ["유권해석"]},
+        {"query": "감사위원회 회의는 공개야?", "expect_standalone": ["감사위원회", "공개"], "expect_sources": ["감사에 관한 세칙"]}
+      ]
+    }
+  ]
+}

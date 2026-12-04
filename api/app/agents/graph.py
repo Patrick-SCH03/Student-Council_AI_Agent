@@ -56,6 +56,8 @@ class AgentState(TypedDict, total=False):
     guard: str
     # 판례 집계형 질문 여부 (라우터 판별) — 인용 그래프 확장 게이트
     needs_precedents: bool
+    # 물음 없는 인사·감사 (라우터 판별) — 대화 중이면 '범위 밖' 대신 짧은 인사로 받는다
+    small_talk: bool
     # 검색 노드가 한 번만 채우고 두 에이전트가 나눠 쓴다
     reg_hits: list[dict]
     audit_brief: list[dict]
@@ -119,18 +121,41 @@ def _format_hits(hits: list[dict]) -> str:
 
 # ---------------------------------------------------------------- 노드 정의
 
+# 한 대화에서 꼬리 질문을 길게 이어 가도 처음 주제·사실관계("MT 술값 30만원")를 놓치지 않게 최근 6턴을 받는다.
+# 오래된 턴은 질문과 결론만, 최근 턴은 근거 조항까지 싣는다("그 조항은?"·"세 줄로 요약해줘"가 앞 답을 가리킨다).
+# 화면(web/src/app/ask/page.tsx buildHistory)·main.py·evaluate.py --chat이 이 값을 같이 쓴다.
+HISTORY_TURNS = 6
+_RECENT_TURNS = 2
+_RECENT_ANSWER_CHARS = 1200  # 화면이 보내는 길이와 같다 — 앞에서 자르므로 '해야 할 일'까지 닿게
+_OLD_ANSWER_CHARS = 240
+_OLD_QUESTION_CHARS = 300
+
+
+def _conclusion(answer: str) -> str:
+    """답변의 '### 결론' 본문 (없으면 앞부분). 오래된 턴은 이것만 싣는다."""
+    head = (answer.split("### 결론", 1)[-1] if "### 결론" in answer else answer).strip()
+    # 다음 섹션 제목 앞까지 (맨 앞이 다른 제목이면 그 섹션째로 둔다 — 빈 결론을 싣지 않게)
+    return re.split(r"\n#{2,4} ", head, maxsplit=1)[0].strip()
+
+
 def _format_history(history: list[dict]) -> str:
     """이전 대화를 프롬프트용 텍스트로 변환. 없으면 빈 문자열."""
     if not history:
         return ""
+    recent = history[-HISTORY_TURNS:]
     lines = ["<history>"]
-    for item in history[-3:]:
+    for n, item in enumerate(recent, 1):
         # 이력은 클라이언트가 보내는 값이다. 거절된 이전 질문의 이름이 여기 남아 있으므로
         # 마스킹해서 넣는다 — 라우터(LLM)에도 실명이 닿지 않게.
-        lines.append(f"- 질문: {_plain(mask_text(item.get('question', '')))}")
-        # 자른 뒤 마스킹하면 500자 경계에 걸친 이름·번호가 지워지지 않은 조각으로 남는다
-        answer = _plain(mask_text(item.get("answer") or ""))[:500]
-        lines.append(f"  답변 요약: {answer}")
+        # 질문은 한 줄로 편다 — 줄바꿈으로 '[7] 질문:' 같은 가짜 턴을 끼우지 못하게
+        question = " ".join(_plain(mask_text(item.get("question", ""))).split())
+        lines.append(f"[{n}] 질문: {question[:_OLD_QUESTION_CHARS]}")
+        # 자른 뒤 마스킹하면 경계에 걸친 이름·번호가 지워지지 않은 조각으로 남는다
+        answer = _plain(mask_text(item.get("answer") or ""))
+        if n > len(recent) - _RECENT_TURNS:
+            lines.append(f"    답변: {answer[:_RECENT_ANSWER_CHARS]}")
+        else:
+            lines.append(f"    답변 결론: {_conclusion(answer)[:_OLD_ANSWER_CHARS]}")
     lines.append("</history>")
     return "\n".join(lines) + "\n\n"
 
@@ -200,6 +225,9 @@ async def _classify(query: str, history: list[dict]) -> dict:
         text = query + " ".join(h.get("question", "") for h in history)
         route = "regulation" if any(k in text for k in keywords) else "general"
         precedents = any(k in query for k in ("사례", "판례", "처분 내역", "이력"))
+        # 화면에서 대화 중 인사 처리를 키 없이 확인할 수 있게 (실제 판별은 라우터 모델)
+        if re.fullmatch(r"\s*(?:고마워|감사|고맙|알겠|넵|네|안녕)[가-힣!.~ ]{0,8}", query):
+            return {"route": "general", "standalone_query": query, "needs_precedents": False, "small_talk": True}
         return {"route": route, "standalone_query": query, "needs_precedents": precedents}
 
     user = prompts.ROUTER_USER.format(history=_format_history(history), query=_plain(query))
@@ -227,6 +255,7 @@ async def _classify(query: str, history: list[dict]) -> dict:
         "route": route,
         "standalone_query": standalone,
         "needs_precedents": bool(decision.needs_precedents),
+        "small_talk": route == "general" and bool(decision.small_talk),
     }
 
 
@@ -391,7 +420,7 @@ async def coordinator_node(state: AgentState) -> AgentState:
     original = mask_text(state["query"]).strip()
     user_prompt = prompts.COORDINATOR_USER.format(
         # 이어지는 질문("그래도 같은가요?")에 답하려면 앞 답변을 알아야 한다. 판정 에이전트는 재작성된
-        # 독립 질의만 보지만, 최종 답변은 대화의 한 턴이라 직전 대화를 함께 넘긴다 (마스킹·500자 제한).
+        # 독립 질의만 보지만, 최종 답변은 대화의 한 턴이라 앞 대화를 함께 넘긴다 (마스킹·최근 6턴, _format_history).
         history=_format_history(state.get("history") or []),
         # 재작성은 "그래도 같은가요?" 같은 가리킴 표현을 지우기 쉬워, 사용자가 쓴 원문을 함께 준다
         original_question=(
@@ -434,6 +463,8 @@ OUT_OF_SCOPE_MESSAGE = """\
 - 감사 기준과 처분 가능성 (예: "예산 초과 집행 시 어떤 처분을 받나요?")
 - 회칙·세칙의 절차 확인 (예: "예산 변경 시 승인 절차는 무엇인가요?")"""
 
+SMALL_TALK_MESSAGE = "도움이 됐다면 다행이에요. 학생회 규정·재정·감사에 대해 더 궁금한 점이 있으면 이어서 물어봐 주세요."
+
 PERSON_QUERY_MESSAGE = """\
 **개인 실명이 포함된 질문에는 답변드릴 수 없어요.**
 
@@ -450,6 +481,9 @@ async def general_node(state: AgentState) -> AgentState:
         await asyncio.sleep(0.3)
     if state.get("guard") == "private_name":
         return {"final_markdown": PERSON_QUERY_MESSAGE}
+    # 대화 중 "고마워"에 '범위 밖' 안내를 내밀면 어색하다 — 이어 묻기를 권하는 한 줄로 받는다
+    if state.get("small_talk") and state.get("history"):
+        return {"final_markdown": SMALL_TALK_MESSAGE}
     return {"final_markdown": OUT_OF_SCOPE_MESSAGE}
 
 
