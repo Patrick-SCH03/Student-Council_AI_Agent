@@ -15,14 +15,13 @@ from fastapi import APIRouter, Depends
 from app import db
 from app.auth import current_user, origin_guard
 from app.config import IP_HASH_SALT
-from app.privacy import mask_text, tame
+from app.privacy import STUDENT_ID, mask_text, tame
 
 CONSENT_VERSION = "2026-12-03-account"  # 동의 문구를 바꾸면 올린다 — 어느 문구에 동의했는지 남긴다
 KINDS = ("review", "plan", "minutes")
 MAX_TEXT = 60_000
 
-# 인하대 학번(12 + 입학 연도 두 자리 + 네 자리)과 주민등록번호. 금액은 쉼표가 있거나 구조화 값(숫자)이라 겹치지 않는다
-_STUDENT_ID = re.compile(r"(?<![\d,.-])12[0-3]\d{5}(?![\d,.-])")
+# 주민등록번호(학번은 privacy.STUDENT_ID)
 _RRN = re.compile(r"(?<!\d)\d{6}-[1-4]\d{6}(?!\d)")
 # 직책·칸 이름 바로 뒤의 2~4글자 한글은 사람 이름으로 본다 ("학생회장 홍길동", "성명 | 홍길동", "예금주: 홍길동")
 _ROLE = (
@@ -85,9 +84,10 @@ def deidentify(text: str, names: set[str] = frozenset()) -> str:
     지나치게 가리는 쪽을 택한다."""
     if not text:
         return text
-    text = mask_text(tame(text))
+    # 학번은 mask_text 뒤에(이메일 아이디 속 숫자는 이메일로 먼저 가린다), '(학번 비공개)'가 아닌 '[학번]'으로 — 한글 꼬리표면
+    # 아래 명단 이름 찾기가 '학번'·'비공개'를 이름으로 본다
+    text = STUDENT_ID.sub("[학번]", mask_text(tame(text)))
     text = _RRN.sub("[주민번호]", text)
-    text = _STUDENT_ID.sub("[학번]", text)
     text = _ROLE_NAME.sub(_role_name, text)
     return _mask_names(text, names | listed_names(text))
 

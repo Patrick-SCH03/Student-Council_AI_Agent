@@ -30,7 +30,7 @@ from app.agents.schemas import (
     RouteDecision,
 )
 from app.config import MOCK_MODE
-from app.privacy import brief, find_private_name, mask_text
+from app.privacy import brief, find_private_name, hide_student_ids, mask_text
 from app.prompt_text import plain as _plain
 from app.rag import citation_graph, store
 
@@ -105,13 +105,13 @@ def _cited(citations: list[Citation], hits: list[dict]) -> list[Citation]:
 def _format_hits(hits: list[dict]) -> str:
     """검색 결과를 문서 태그로 감싼다 — Claude는 긴 근거를 XML 태그로 구분할 때 출처를 덜 섞는다.
 
-    근거 본문은 등록 실명·전화·계좌·이메일을 가린 뒤 넣는다: 모델이 실명을 아예 보지 못하면 질문에 숨긴 지시로도
+    근거 본문은 등록 실명·전화·계좌·이메일·학번을 가린 뒤 넣는다: 모델이 실명을 아예 보지 못하면 질문에 숨긴 지시로도
     끌어낼 수 없다. 출력 마스킹만으로는 '홍-길-동' 같은 변형 표기를 막지 못한다(보안 점검 2026-12-02).
     """
     if not hits:
         return "<documents>(검색된 문서가 없습니다. 문서가 색인되어 있는지 확인이 필요합니다.)</documents>"
     body = "\n".join(
-        f"<document index=\"{i}\">\n<source>{_plain(h['source_file'])}</source>\n<content>\n{_plain(mask_text(h['text']))}\n</content>\n</document>"
+        f"<document index=\"{i}\">\n<source>{_plain(h['source_file'])}</source>\n<content>\n{_plain(hide_student_ids(mask_text(h['text'])))}\n</content>\n</document>"
         for i, h in enumerate(hits, 1)
     )
     return f"<documents>\n{body}\n</documents>"
