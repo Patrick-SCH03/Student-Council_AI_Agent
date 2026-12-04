@@ -21,6 +21,7 @@ from typing import Annotated, TypedDict
 from langgraph.graph import END, StateGraph
 
 from app.agents import claude_agents, prompts
+from app.agents.polish import polish, polish_text
 from app.agents.schemas import (
     AuditorResult,
     Citation,
@@ -337,6 +338,11 @@ def _mock_is_procedural(query: str) -> bool:
     return any(k in query for k in ("절차", "언제", "무엇", "뜻"))
 
 
+def _polished(result) -> dict:
+    """검토·감사 카드에 보이는 글의 명령형('~하십시오')을 고친다 — 종합 단계가 이 글을 그대로 옮겨 쓰기도 한다."""
+    return {"reasoning": polish_text(result.reasoning), "recommendation": polish_text(result.recommendation)}
+
+
 async def reviewer_node(state: AgentState) -> AgentState:
     query = state.get("standalone_query") or state["query"]
     # 규정 검토는 회칙·세칙이 근거이므로 규정 문서를 우선 확보하고,
@@ -363,7 +369,7 @@ async def reviewer_node(state: AgentState) -> AgentState:
     result: ReviewerResult = await claude_agents.structured(
         prompts.REVIEWER_SYSTEM, user, ReviewerResult, max_tokens=claude_agents.ANSWER_TOKENS, think=_on("ANALYSIS_THINK", "0")
     )
-    result = result.model_copy(update={"citations": _cited(result.citations, hits)})
+    result = result.model_copy(update={"citations": _cited(result.citations, hits), **_polished(result)})
     return {"reviewer": result, "citations": result.citations}
 
 
@@ -397,7 +403,7 @@ async def auditor_node(state: AgentState) -> AgentState:
     result: AuditorResult = await claude_agents.structured(
         prompts.AUDITOR_SYSTEM, user, AuditorResult, max_tokens=claude_agents.ANSWER_TOKENS, think=_on("ANALYSIS_THINK", "0")
     )
-    result = result.model_copy(update={"citations": _cited(result.citations, reg_hits + audit_hits)})
+    result = result.model_copy(update={"citations": _cited(result.citations, reg_hits + audit_hits), **_polished(result)})
     return {"auditor": result, "citations": result.citations}
 
 
@@ -445,8 +451,9 @@ async def coordinator_node(state: AgentState) -> AgentState:
         print(f"Claude 종합 조정이 중간에 끊김: {brief(e)}")
         # 후속 질문 블록 도중에 끊기면 닫는 태그가 없어 화면이 안내문까지 잘라 버린다 — 블록 앞에서 자른다
         body = e.partial.split("<followups>")[0].rstrip()
-        return {"final_markdown": body + PARTIAL_ANSWER_NOTICE, "partial": True}
-    return {"final_markdown": markdown}
+        return {"final_markdown": polish(body) + PARTIAL_ANSWER_NOTICE, "partial": True}
+    # 스트리밍으로 이미 나간 글은 화면이 끝날 때 이 글로 바꿔 끼운다(parts.tsx) — 캐시·기록도 이 글
+    return {"final_markdown": polish(markdown)}
 
 
 PARTIAL_ANSWER_NOTICE = (
