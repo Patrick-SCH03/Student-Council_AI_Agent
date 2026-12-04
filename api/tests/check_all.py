@@ -609,6 +609,13 @@ def _():
     assert stats["agent"]["model"] and stats["agent"]["embedding_model"], stats.get("agent")
 
 
+@case("대시보드 최근 질의에는 업무 도구 기록(review-…)이 끼지 않는다")
+def _():
+    db.record_metric("review-plan", None, "ok", 1.0, 10, 10, "")  # quota.py와 같은 꼴(내용 없음)
+    recent = client.get("/api/stats", headers=AUTH).json()["recent"]
+    assert recent and all(not (r["route"] or "").startswith("review") for r in recent), recent
+
+
 @case("/api/backup은 관리자만 받고, 열리는 SQLite 스냅샷과 OCR 캐시를 zip으로 내려준다")
 def _():
     import io
@@ -663,7 +670,8 @@ def _():
         status, cost = conn.execute("SELECT status, cost_usd FROM metrics ORDER BY id DESC LIMIT 1").fetchone()
     assert status == "cached" and cost == 0.0, (status, cost)
     c = client.get("/api/stats", headers=AUTH).json()["cost"]
-    assert set(c) == {"total_usd", "today_usd", "estimated_usd"}, c
+    assert set(c) == {"total_usd", "today_usd", "estimated_usd", "tools_usd"}, c
+    assert c["total_usd"] >= c["tools_usd"] >= 0, c  # 전체 지출 = 규정 질문 + 업무 도구
 
 
 @case("임베딩이 막혀도 키워드 검색만으로 근거를 찾아 답을 이어가고, 검색 폴백으로 기록한다")
@@ -1977,6 +1985,85 @@ def _():
         assert conn.execute("SELECT COUNT(*) FROM sessions WHERE user_id = ?", (uid,)).fetchone()[0] == 0
 
 
+@case("메뉴 사용 기록: 로그인·Origin 필요, 정해진 기능만, 열기는 하루 한 번, 메뉴·기능별로 모이고 질의 집계·회원 사용 횟수엔 안 섞임")
+def _():
+    from app import auth, usage
+
+    c = _https_client()
+    assert c.post("/api/usage", json={"kind": "open-write"}, headers=_ORIGIN).status_code == 401
+    with patch.object(auth, "_google_signing_key", lambda _t: _KEY.public_key()):
+        c.post("/api/auth/google", json={"credential": _make_token(sub="menuuser", email="menuuser@inha.edu")}, headers=_ORIGIN)
+    assert c.post("/api/usage", json={"kind": "open-write"}).status_code == 403  # Origin 없음
+    # 허용 목록 밖은 모두 거절 — 꼴이 맞아도 모르는 기능이면 안 받는다(화면이 아무 글이나 지표에 쌓지 못하게)
+    for bad in ("open-stats", "write", "admin-x", "write-Letter", "write-memo", "checklist-fee", "audit-slot-13",
+                "open-write-x", "open-checklist-nope", "plan-word-x"):
+        assert c.post("/api/usage", json={"kind": bad}, headers=_ORIGIN).status_code == 422, bad
+    before = client.get("/api/stats", headers=AUTH).json()
+    kinds = ("open-write", "open-write", "write-letter", "write-letter", "open-checklist-fee", "open-checklist-fee",
+             "checklist-fee-done", "audit-zip", "audit-slot-5")
+    seen = [c.post("/api/usage", json={"kind": k}, headers=_ORIGIN).json()["recorded"] for k in kinds]
+    assert seen == [True, False, True, True, True, False, True, True, True], seen
+    assert c.post("/api/usage", json={"kind": "audit-zip", "failed": True}, headers=_ORIGIN).json()["recorded"] is True
+    stats = client.get("/api/stats", headers=AUTH).json()
+    assert stats["totals"]["count"] == before["totals"]["count"], "사용 기록이 질의로 세어짐"
+    assert all(not (r["route"] or "").startswith("review") for r in stats["recent"])
+    old = {m["menu"]: m for m in before["menus"]["menus"]}
+    menus = {m["menu"]: m for m in stats["menus"]["menus"]}
+    feats = {m: {f["route"]: f for f in menus[m]["features"]} for m in menus}
+    w = menus["write"]
+    assert w["uses"] - old["write"]["uses"] == 2, w
+    assert w["opened"] >= 1 and w["users"] >= 1 and feats["write"]["review-use-write-letter"]["n"] >= 2, w
+    # 점검표 주제 보기는 기능 목록엔 있지만 '사용'엔 안 센다
+    assert menus["checklist"]["uses"] - old["checklist"]["uses"] == 1
+    assert feats["checklist"]["review-use-open-checklist-fee"]["n"] >= 1
+    assert "review-use-open-write" not in feats["write"]
+    # 실패는 메뉴와 기능 줄 모두에 센다
+    assert menus["audit"]["errors"] - old["audit"]["errors"] == 1 and feats["audit"]["review-use-audit-zip"]["errors"] >= 1
+    assert stats["menus"]["daily"] and stats["menus"]["daily"][-1]["by"].get("write", 0) >= 2
+    # 회원 관리: 열기·보기는 사용 횟수·상세에서 빠진다
+    with db._connect() as conn:
+        uid = conn.execute("SELECT id FROM users WHERE email = 'menuuser@inha.edu'").fetchone()[0]
+    detail = db.user_detail(uid)
+    routes = {r["route"] for r in detail["by_route"]} | {r["route"] for r in detail["recent"]}
+    assert routes and not any(r.startswith("review-use-open-") for r in routes), routes
+    assert detail["user"]["uses_30d"] == 6, detail["user"]  # 공문 2·점검표 완료·zip 2·5번 칸
+    # 메뉴 밖 기록(관리자 공지 초안)은 어느 메뉴에도 안 들어가고, 서버 처리 route는 맞는 메뉴로
+    assert db.menu_of("review-notice-draft") is None and db.menu_of("review-law-ask") == ("checklist", "ai")
+    assert db.menu_of("review-minutes") == ("write", "ai") and db.menu_of("review-check") == ("review", "ai")
+    assert db.menu_of("review-use-open-plan") == ("plan", "open") and db.menu_of(None) is None
+    assert db.menu_of("review-use-open-checklist-fee") == ("checklist", "view")
+    # 하루 상한을 넘으면 조용히 버린다 (확인과 넣기가 한 문장)
+    with patch.object(usage, "DAILY_CAP", 0):
+        assert c.post("/api/usage", json={"kind": "plan-word"}, headers=_ORIGIN).json()["recorded"] is False
+    # 서버 쪽 기록: 기록이 실패해도 본래 요청은 그대로
+    with patch.object(db, "add_use", side_effect=RuntimeError("잠김")):
+        usage.note_quietly({"id": uid, "google_sub": "menuuser", "role": "member"}, "plan-edit")
+
+
+@case("메뉴 사용 기록: 서버 허용 목록이 화면의 양식·점검표 주제·감사 칸과 같다")
+def _():
+    import re
+    from pathlib import Path
+
+    from app import usage
+
+    web = Path(__file__).resolve().parents[2] / "web" / "src"
+    forms = re.findall(r'\{ id: "([a-z]+)"', (web / "lib" / "write-forms.ts").read_text(encoding="utf-8"))
+    assert tuple(forms) == usage.WRITE_FORMS, forms
+    topics = re.findall(r'^    id: "([a-z]+)",', (web / "lib" / "checklists.ts").read_text(encoding="utf-8"), re.M)
+    assert tuple(topics) == usage.CHECKLIST_TOPICS, topics
+    kit = re.findall(r"\{ no: (\d+), name:", (web / "lib" / "auditkit-model.ts").read_text(encoding="utf-8"))
+    assert [int(n) for n in kit] == list(usage.AUDIT_SLOTS)
+    menus = re.search(r"MENUS = \[(.*?)\]", (web / "lib" / "usage.ts").read_text(encoding="utf-8")).group(1)
+    assert tuple(re.findall(r'"([a-z]+)"', menus)) == db.MENUS
+    # 화면이 보내는 고정 이름은 모두 허용 목록에 있다
+    sent = set()
+    for f in web.rglob("*.tsx"):
+        sent |= set(re.findall(r'trackUse\("([a-z0-9-]+)"', f.read_text(encoding="utf-8")))
+    sent |= set(re.findall(r'"([a-z]+-[a-z-]+)"', (web / "components" / "workspace" / "SaveButton.tsx").read_text(encoding="utf-8")))
+    assert sent and sent <= usage.ALLOWED, sent - usage.ALLOWED
+
+
 @case("법령 더 물어보기: 로그인·Origin 필요, 질문·이력의 연락처는 모델에 안 감, 없는 조문 인용은 지우고 근거 칩은 대조된 것만, 대조 실패는 링크만, 모델 실패 503")
 def _():
     from app import auth
@@ -2291,7 +2378,7 @@ def _():
     assert r.status_code == 400 and "쪽까지" in r.json()["detail"]  # 긴 PDF로 입력 토큰이 불어나지 않게
     assert client.post("/api/settings/notice/draft", content=b"%PDF-1.7 broken", headers=AUTH).status_code == 400
 
-    raw = notice.NoticeDraft(text="11월 30일(월) 정기총회가 열려요. 문의 010-2468-1357", until="2026-11-30")
+    raw = notice.NoticeDraft(text="11월 30일(월) 정기총회가 열려요. 문의 010-2468-1357", until="2026-11-30")  # 지어낸 번호
     d = notice.tidy_draft(raw, date(2026, 11, 28))
     assert "1357" not in d["text"] and d["until"] == "2026-11-30"
     assert notice.tidy_draft(raw, date(2026, 12, 1))["until"] is None  # 이미 지난 날

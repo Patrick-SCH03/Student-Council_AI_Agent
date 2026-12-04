@@ -4,6 +4,7 @@
 
 import { useEffect, useState } from "react";
 
+import { useAuth } from "@/components/auth/AuthProvider";
 import RequireLogin from "@/components/auth/RequireLogin";
 import LawChat from "@/components/checklist/LawChat";
 import AskLink from "@/components/shell/AskLink";
@@ -11,6 +12,7 @@ import PageHeader from "@/components/shell/PageHeader";
 import { type Basis, CHECKLISTS, type CheckItem, type ConsentInput, consentText } from "@/lib/checklists";
 import { josa } from "@/lib/format";
 import { BTN_MD, BTN_SECONDARY, CARD, INPUT, PAGE, SECTION_TITLE } from "@/lib/ui";
+import { trackOpen, trackUse } from "@/lib/usage";
 import { useCopy } from "@/lib/useCopy";
 
 
@@ -83,7 +85,10 @@ function ConsentMaker() {
       <div className="mt-3 flex justify-end">
         <button
           type="button"
-          onClick={() => copy(text)}
+          onClick={() => {
+            copy(text);
+            trackUse("checklist-consent-copy");
+          }}
           className={`${BTN_MD} ${BTN_SECONDARY}`}
         >
           {copied ? "복사했어요" : "문구 복사"}
@@ -107,12 +112,19 @@ export default function ChecklistPage() {
 /** 로그인 뒤 화면 — 입력 상태를 여기 두어 계정이 바뀌면 RequireLogin이 통째로 새로 만든다 */
 function ChecklistContent() {
   const [active, setActive] = useState(CHECKLISTS[0].id);
+  const [ready, setReady] = useState(false); // 주소의 주제를 반영했는지 — 그 전의 기본 주제는 보기로 세지 않는다
   // 문서 검토 결과에서 /checklist?topic=privacy 처럼 바로 열 수 있게 (useSearchParams는 정적 렌더에 Suspense가 필요해 마운트 후 읽는다)
   useEffect(() => {
     const topic = new URLSearchParams(window.location.search).get("topic");
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 주소의 주제를 마운트 후 한 번 반영
     if (topic && CHECKLISTS.some((c) => c.id === topic)) setActive(topic);
+    setReady(true);
   }, []);
+  // 어떤 주제를 봤는지(내용 없음) — 처음 보이는 주제도 센다, 계정·주제마다 하루 한 번
+  const email = useAuth().user?.email;
+  useEffect(() => {
+    if (ready && email) trackOpen(`checklist-${active}`, email);
+  }, [active, email, ready]);
   const [done, setDone] = useState<Record<string, boolean>>({});
   const list = CHECKLISTS.find((c) => c.id === active) ?? CHECKLISTS[0];
   const count = list.items.filter((i) => done[i.id]).length;
@@ -147,7 +159,17 @@ function ChecklistContent() {
         </div>
         <ul className="mt-5 space-y-2.5">
           {list.items.map((item) => (
-            <Item key={item.id} item={item} done={!!done[item.id]} onToggle={() => setDone({ ...done, [item.id]: !done[item.id] })} />
+            <Item
+              key={item.id}
+              item={item}
+              done={!!done[item.id]}
+              onToggle={() => {
+                const next = { ...done, [item.id]: !done[item.id] };
+                // 주제의 항목을 모두 확인한 순간만 남긴다 — 항목 하나하나는 세지 않는다
+                if (!done[item.id] && list.items.every((i) => next[i.id])) trackUse(`checklist-${list.id}-done`);
+                setDone(next);
+              }}
+            />
           ))}
         </ul>
         <p className="mt-5 text-[12px] text-slate-500">조문 기준: {list.checkedAt}. 일반 안내이며 세무·법률 자문이 아니에요.</p>

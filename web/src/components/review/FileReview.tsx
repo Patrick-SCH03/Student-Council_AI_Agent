@@ -11,6 +11,7 @@ import { Spinner } from "@/components/chat/parts";
 import ConfirmTable from "@/components/review/ConfirmTable";
 import Report from "@/components/review/Report";
 import { type BudgetDoc, type Extracted, type Finding, checkDoc, extractFile, fetchFix, fetchNotes } from "@/lib/review";
+import { trackUse } from "@/lib/usage";
 import { BTN_MD, BTN_PRIMARY, BTN_SECONDARY, CARD } from "@/lib/ui";
 
 export type FileState = "waiting" | "reading" | "confirm" | "result" | "error" | "cancelled";
@@ -99,6 +100,7 @@ export default function FileReview({
     setStep((s) => (s.name === "confirm" ? { ...s, error: undefined } : { name: "confirm" })); // 다시 시도하면 지난 오류 안내를 지운다
     try {
       const findings = await checkDoc(doc, extracted.source, extracted.contribution_id);
+      trackUse("review-recheck"); // 표를 고쳐 다시 점검함(내용 없음)
       if (run === runRef.current) setStep({ name: "result", findings });
     } catch (e) {
       // 고친 표는 그대로 두고 확인 화면에서 다시 시도하게 한다

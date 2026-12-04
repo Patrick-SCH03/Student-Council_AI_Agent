@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, field_validator
 from app import db
 from app.auth import current_user, origin_guard
 from app.privacy import mask_text
+from app.usage import note_quietly as note_use
 
 router = APIRouter(prefix="/api/ledger", dependencies=[Depends(origin_guard)])  # 읽기 외 요청은 Origin 검사 (CSRF)
 
@@ -93,6 +94,7 @@ def add_entry(body: EntryIn, user: dict = Depends(current_user)) -> dict:
         user["id"], body.prefix, body.issued_on.year, body.seq, body.issued_on.isoformat(),
         mask_text(body.title), mask_text(body.recipient),
     )
+    note_use(user, "write-letter-number")  # 공문 번호를 대장에 남겼는지(제목·수신처는 사용 기록에 안 남김)
     return _view(user)
 
 

@@ -7,6 +7,7 @@ import json
 import re
 import sqlite3
 import threading
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 from app.config import SQLITE_PATH
@@ -391,7 +392,16 @@ def add_feedback(analysis_id: int, helpful: bool, visitor_id: str | None) -> Non
 # 소진시키거나, 반대로 점검이 한도에 막히는 일을 둘 다 막는다.
 _NOT_ADMIN = "COALESCE(is_admin, 0) = 0"
 # 문서 검토 기록(route='review-…')은 규정 질문 한도에 세지 않는다 — 한도가 따로 있다
+_REVIEW = "COALESCE(route, '') LIKE 'review%'"
 _NOT_REVIEW = "COALESCE(route, '') NOT LIKE 'review%'"
+TOOL_PREFIX = "review-"  # 업무 도구 지표(서버 처리 'review-<단계>'와 아래 브라우저 동작)
+USE_PREFIX = TOOL_PREFIX + "use-"  # 브라우저 안에서 끝나는 동작(메뉴 열기·Word 받기 등) — app/usage.py
+OPEN_PREFIX = USE_PREFIX + "open-"
+_TOOL = f"route LIKE '{TOOL_PREFIX}%'"
+# 메뉴 열기·화면 보기(review-use-open-*)는 '사용'이 아니다 — 회원 목록의 사용 횟수·마지막 사용과 상세 기록에서 뺀다
+_NOT_OPEN = f"COALESCE(route, '') NOT LIKE '{OPEN_PREFIX}%'"
+# 실패: 정상·캐시 응답·사용자가 끊은 요청이 아닌 것 — 관리자 패널 전체가 같은 뜻으로 센다('cached'는 규정 질문만 쓴다)
+_FAILED = "status NOT IN ('ok', 'cached', 'cancelled')"
 # '오늘'은 한국 자정 기준이다. ts는 UTC ISO 문자열이므로 KST 자정을 UTC로 옮긴
 # 경계('T' 구분자를 맞춰야 문자열 비교가 시간순이 된다)와 비교한다 — 색인을 탄다.
 _TODAY = (
@@ -485,9 +495,10 @@ def get_stats(days: int = 14) -> dict:
             "COALESCE(SUM(CASE WHEN cost_usd IS NULL THEN input_tokens END), 0) AS legacy_input_tokens, "
             "COALESCE(SUM(CASE WHEN cost_usd IS NULL THEN output_tokens END), 0) AS legacy_output_tokens, "
             # 'cached'는 정상 응답이므로 오류로 세지 않는다
-            "COALESCE(SUM(CASE WHEN status NOT IN ('ok', 'cached', 'cancelled') THEN 1 ELSE 0 END), 0) AS errors, "
+            f"COALESCE(SUM({_FAILED}), 0) AS errors, "
             "COUNT(fallback) AS fallbacks "
-            "FROM metrics"
+            # 질의 타일·추이는 규정 질문만 — 업무 도구 기록은 tool_cost·menu_usage로 따로 본다
+            f"FROM metrics WHERE {_NOT_REVIEW}"
         ).fetchone())
 
         today = dict(conn.execute(
@@ -504,14 +515,14 @@ def get_stats(days: int = 14) -> dict:
             # 프록시가 실제 IP를 넘겨주지 않으면 트래픽이 늘어도 1에서 멈춘다.
             "COUNT(DISTINCT ip_hash) AS unique_ips, "
             "COUNT(fallback) AS fallbacks "
-            f"FROM metrics WHERE {_TODAY}"
+            f"FROM metrics WHERE {_TODAY} AND {_NOT_REVIEW}"
         ).fetchone())
 
         daily = [dict(r) for r in conn.execute(
             "SELECT date(ts, '+9 hours') AS date, COUNT(*) AS count, "
             "COALESCE(AVG(CASE WHEN status != 'cached' THEN elapsed END), 0) AS avg_elapsed, "
             "COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens "
-            "FROM metrics WHERE ts >= datetime('now', ?) "
+            f"FROM metrics WHERE ts >= datetime('now', ?) AND {_NOT_REVIEW} "
             "GROUP BY date(ts, '+9 hours') ORDER BY date",
             (f"-{days} days",),
         ).fetchall()]
@@ -522,14 +533,15 @@ def get_stats(days: int = 14) -> dict:
         ).fetchall()}
 
         routes = {r["route"] or "unknown": r["n"] for r in conn.execute(
-            "SELECT route, COUNT(*) AS n FROM metrics GROUP BY route"
+            f"SELECT route, COUNT(*) AS n FROM metrics WHERE {_NOT_REVIEW} GROUP BY route"
         ).fetchall()}
 
+        # 최근 질의는 규정 질문만 — 업무 도구 기록(route 'review-…')은 내용이 없어 빈 줄로만 쌓인다
         recent = [dict(r) for r in conn.execute(
             "SELECT m.id, m.analysis_id, m.ts, m.route, m.risk_level, m.status, m.elapsed, "
             "m.input_tokens + m.output_tokens AS tokens, m.query_preview, m.error, m.fallback, f.helpful "
             "FROM metrics m LEFT JOIN feedback f ON f.analysis_id = m.analysis_id "
-            "ORDER BY m.id DESC LIMIT 20"
+            f"WHERE {_NOT_REVIEW} ORDER BY m.id DESC LIMIT 20"
         ).fetchall()]
 
         fb = dict(conn.execute(
@@ -756,11 +768,12 @@ def revoke_session(token_hash: str) -> None:
 # ---------------------------------------------------------------- 관리자: 회원 관리 (v3)
 # 활동은 업무 도구 지표(metrics.visitor_id = 'user:<id>')만 본다 — 규정 질문은 익명이라 계정과 잇지 않는다. 내용은 저장하지 않는다.
 
-_USER_COLS = """u.id, u.email, u.name, u.created_at, u.last_login_at, u.blocked_at,
+_USER_COLS = f"""u.id, u.email, u.name, u.created_at, u.last_login_at, u.blocked_at,
     (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > :now) AS active_sessions,
-    (SELECT COUNT(*) FROM metrics m WHERE m.visitor_id = 'user:' || u.id AND datetime(m.ts) >= datetime('now', '-30 days')) AS uses_30d,
+    (SELECT COUNT(*) FROM metrics m WHERE m.visitor_id = 'user:' || u.id AND {_NOT_OPEN}
+        AND datetime(m.ts) >= datetime('now', '-30 days')) AS uses_30d,
     (SELECT COALESCE(SUM(m.cost_usd), 0) FROM metrics m WHERE m.visitor_id = 'user:' || u.id) AS cost_usd,
-    (SELECT MAX(m.ts) FROM metrics m WHERE m.visitor_id = 'user:' || u.id) AS last_used_at"""
+    (SELECT MAX(m.ts) FROM metrics m WHERE m.visitor_id = 'user:' || u.id AND {_NOT_OPEN}) AS last_used_at"""
 
 
 def list_users(query: str = "", limit: int = 300) -> list[dict]:
@@ -790,12 +803,15 @@ def user_detail(user_id: int) -> dict | None:
         if not user:
             return None
         by_route = conn.execute(
-            "SELECT route, COUNT(*) AS uses, SUM(status != 'ok') AS errors, COALESCE(SUM(cost_usd), 0) AS cost_usd, MAX(ts) AS last_at "
-            "FROM metrics WHERE visitor_id = ? GROUP BY route ORDER BY uses DESC",
+            f"SELECT route, COUNT(*) AS uses, SUM({_FAILED}) AS errors, COALESCE(SUM(cost_usd), 0) AS cost_usd, MAX(ts) AS last_at "
+            f"FROM metrics WHERE visitor_id = ? AND {_NOT_OPEN} GROUP BY route ORDER BY uses DESC",
             (key,),
         ).fetchall()
         recent = conn.execute(
-            "SELECT ts, route, status, elapsed, cost_usd FROM metrics WHERE visitor_id = ? ORDER BY id DESC LIMIT 30", (key,)
+            # 받기·복사·저장 같은 화면 동작이 더해져 30건이면 하루치도 안 될 수 있어 50건
+            f"SELECT ts, route, status, elapsed, cost_usd FROM metrics WHERE visitor_id = ? AND {_NOT_OPEN} "
+            "ORDER BY id DESC LIMIT 50",
+            (key,),
         ).fetchall()
         sessions = conn.execute(
             "SELECT created_at, expires_at, revoked_at FROM sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT 20", (user_id,)
@@ -905,8 +921,6 @@ def record_findings(route: str, findings) -> None:
     code는 서버 규칙 이름 꼴(영소문자·숫자·'-')만 — 화면이 되돌려 보낸 지적의 code는 임의 글일 수 있다(리뷰 12-03 M2).
     통계라 실패해도(잠금 등) 요청은 그대로 끝낸다.
     """
-    from collections import Counter
-
     def pick(f, name):  # 모델 객체든 사전이든
         return str((f.get(name) if isinstance(f, dict) else getattr(f, name, "")) or "")
 
@@ -939,12 +953,115 @@ def tool_usage(days: int = 30) -> list[dict]:
     """업무 도구(route 'review-*')별 사용·실패·시간·비용·사용한 계정 수 — 내용 없이 지표만."""
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT route, COUNT(*) AS uses, SUM(status != 'ok') AS errors, AVG(elapsed) AS avg_elapsed, "
+            f"SELECT route, COUNT(*) AS uses, SUM({_FAILED}) AS errors, AVG(elapsed) AS avg_elapsed, "
             "MAX(elapsed) AS max_elapsed, COALESCE(SUM(cost_usd), 0) AS cost_usd, COUNT(DISTINCT visitor_id) AS users "
-            "FROM metrics WHERE route LIKE 'review-%' AND datetime(ts) >= datetime('now', ?) GROUP BY route ORDER BY uses DESC",
+            # 브라우저 안 동작 기록(review-use-…)은 빼고 서버 처리만 — 그건 menu_usage가 메뉴별로 센다
+            f"FROM metrics WHERE {_TOOL} AND route NOT LIKE '{USE_PREFIX}%' "
+            "AND datetime(ts) >= datetime('now', ?) GROUP BY route ORDER BY uses DESC",
             (f"-{max(days, 1)} days",),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def tool_cost() -> dict[str, float]:
+    """업무 도구 비용 (누적·오늘) — 'API 비용' 타일은 규정 질문과 합쳐 전체 지출을 보인다."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(cost_usd), 0) AS total, "
+            f"COALESCE(SUM(CASE WHEN {_TODAY} THEN cost_usd END), 0) AS today FROM metrics WHERE {_REVIEW}"
+        ).fetchone()
+    return dict(row)
+
+
+MENUS = ("plan", "review", "write", "audit", "checklist")  # 사이드바 업무 메뉴 (화면 주소와 같은 이름)
+
+
+def add_use(route: str, user_key: str, is_admin: bool, error: str | None, once_a_day: bool, daily_cap: int) -> bool:
+    """사용 기록 한 줄 (app/usage.py). 하루 상한·하루 한 번 확인과 넣기를 한 문장으로 — 동시 요청이 함께 통과하지 못한다.
+    넣었으면 True."""
+    once = f"AND NOT EXISTS (SELECT 1 FROM metrics WHERE {_TODAY} AND route = ? AND visitor_id = ?)" if once_a_day else ""
+    with _connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO metrics (ts, route, risk_level, status, elapsed, input_tokens, output_tokens, query_preview, "
+            "visitor_id, is_admin, error, cost_usd) SELECT ?, ?, NULL, ?, 0, 0, 0, '', ?, ?, ?, 0 "
+            f"WHERE (SELECT COUNT(*) FROM metrics WHERE {_TODAY} AND route LIKE ? AND visitor_id = ?) < ? {once}",
+            (_now(), route, "error" if error else "ok", user_key, int(is_admin), error,
+             USE_PREFIX + "%", user_key, daily_cap, *((route, user_key) if once_a_day else ())),
+        )
+        return cur.rowcount == 1
+
+
+# 서버 처리 route('review-<단계>[-…]')의 첫 단계 → 메뉴. 회의록 정리는 행정 서식 작성 안에, 법령 더 물어보기는 관계 법령 점검 안에 있다.
+# 'check'는 지금 지표 행이 없고 점검 종류 집계(finding_stats)에만 쓰지만, 지표가 생기면 문서 검토로 가게 둔다
+_AI_MENU = {"plan": "plan", "extract": "review", "check": "review", "notes": "review", "fix": "review",
+            "minutes": "write", "audit": "audit", "law": "checklist"}
+
+
+def menu_of(route: str | None) -> tuple[str, str] | None:
+    """지표 route → (메뉴, 종류). 종류: open(메뉴 열기)·view(메뉴 안 화면 보기 — 점검표 주제)·ai(서버 처리)·use(브라우저 안 동작).
+    메뉴 밖(관리자 공지 초안 등)은 None."""
+    route = route or ""
+    if route.startswith(USE_PREFIX):
+        first, *rest = route.removeprefix(USE_PREFIX).split("-")
+        if first == "open":
+            menu, kind = (rest or [""])[0], "view" if len(rest) > 1 else "open"
+        else:
+            menu, kind = first, "use"
+    elif route.startswith(TOOL_PREFIX):
+        menu, kind = _AI_MENU.get(route.removeprefix(TOOL_PREFIX).split("-")[0], ""), "ai"
+    else:
+        return None
+    return (menu, kind) if menu in MENUS else None
+
+
+def menu_usage(days: int = 30, daily_days: int = 14) -> dict:
+    """사이드바 업무 메뉴별 사용 현황 — 연 계정·쓴 계정·횟수·실패·AI 비용·기능별 횟수·일별 사용. 관리자 계정은 뺀다(점검용 사용이 섞이지 않게)."""
+    with _connect() as conn:
+        rows = conn.execute(
+            f"SELECT route, visitor_id, {_FAILED} AS failed, COALESCE(cost_usd, 0) AS cost, date(ts, '+9 hours') AS day, "
+            "datetime(ts) >= datetime('now', '-7 days') AS recent, "
+            "date(ts, '+9 hours') >= date('now', '+9 hours', ?) AS in_daily "
+            f"FROM metrics WHERE {_TOOL} AND {_NOT_ADMIN} AND datetime(ts) >= datetime('now', ?)",
+            (f"-{max(daily_days, 1) - 1} days", f"-{max(days, 1)} days"),
+        ).fetchall()
+    menus = {m: {"menu": m, "opened": set(), "users": set(), "uses": 0, "ai_calls": 0, "errors": 0, "cost_usd": 0.0, "uses_7d": 0,
+                 "features": defaultdict(lambda: {"n": 0, "users": set(), "errors": 0})} for m in MENUS}
+    daily: dict[str, Counter] = {}
+    for r in rows:
+        found = menu_of(r["route"])
+        if not found:
+            continue
+        menu, kind = found
+        m = menus[menu]
+        who = r["visitor_id"]  # 지운 계정은 NULL — 횟수엔 넣고 계정 수엔 안 넣는다(NULL 하나가 '1명'이 되지 않게)
+        if kind == "open":
+            if who:
+                m["opened"].add(who)
+            continue
+        # 점검표 주제처럼 메뉴 안에서 본 화면(view)은 기능 목록엔 보이되 '사용'엔 안 센다
+        feat = m["features"][r["route"]]
+        feat["kind"] = kind
+        feat["n"] += 1
+        if who:
+            feat["users"].add(who)
+            m["opened" if kind == "view" else "users"].add(who)
+        if kind == "view":
+            continue
+        m["uses"] += 1
+        m["uses_7d"] += r["recent"]
+        m["cost_usd"] += r["cost"]
+        m["errors"] += r["failed"]
+        feat["errors"] += r["failed"]
+        m["ai_calls"] += kind == "ai"
+        if r["in_daily"]:
+            daily.setdefault(r["day"], Counter())[menu] += 1
+    out = []
+    for m in menus.values():
+        features = sorted(m.pop("features").items(), key=lambda kv: -kv[1]["n"])[:40]
+        # 메뉴를 열었다는 기록이 없어도 쓴 계정은 연 계정이다 (기록 도입 전·하루 한 번만 세는 열기)
+        out.append({**m, "opened": len(m["opened"] | m["users"]), "users": len(m["users"]), "cost_usd": round(m["cost_usd"], 4),
+                    "features": [{"route": k, **f, "users": len(f["users"])} for k, f in features]})
+    return {"menus": out, "daily": [{"date": d, "by": dict(c)} for d, c in sorted(daily.items())]}
 
 
 def purge_sessions(inactive_days: int) -> dict[str, int]:

@@ -12,6 +12,7 @@ import { HeaderAccount, SidebarAccount } from "@/components/auth/Account";
 import { LegalLinks } from "@/components/shell/LegalPage";
 import { AuthProvider } from "@/components/auth/AuthProvider";
 import ContributePrompt from "@/components/contrib/ContributePrompt";
+import UsageTracker from "@/components/UsageTracker";
 
 import { ADMIN, type NavItem, NavIcon, SECONDARY, SIDEBAR, TABS, isActive } from "./nav";
 import NoticeBar from "./NoticeBar";
@@ -88,6 +89,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       <main className="w-full flex-1 pb-28 lg:pb-0 lg:pl-64 print:p-0">
         <NoticeBar />
         <ContributePrompt />
+        <UsageTracker />
         {children}
       </main>
 

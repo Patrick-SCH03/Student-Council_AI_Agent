@@ -25,18 +25,6 @@ export type MemberDetail = {
   contributions: number;
 };
 
-/** 지표 경로 → 화면 이름 */
-export const ROUTE_LABEL: Record<string, string> = {
-  "review-extract": "문서 검토(파일 읽기)",
-  "review-notes": "규정 메모",
-  "review-plan": "기획 초안",
-  "review-plan-suggest": "기획 AI 초안",
-  "review-minutes": "회의록 정리",
-  "review-law-ask": "법령 질문",
-  "review-notice-draft": "공고문 → 공지",
-};
-export const routeLabel = (route: string) => ROUTE_LABEL[route] ?? route;
-
 async function json<T>(res: Response, fallback: string): Promise<T> {
   if (!res.ok) throw new Error(await errorDetail(res, fallback));
   return res.json() as Promise<T>;

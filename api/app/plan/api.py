@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from app.privacy import brief
 from app import contrib, db
+from app.usage import note_quietly as note_use
 from app.auth import current_user, origin_guard
 from app.plan import service
 from app.plan.models import PlanEdit, PlanIn, PlanOut, SuggestIn
@@ -54,7 +55,9 @@ async def draft(body: PlanIn, user: dict = Depends(current_user)) -> PlanResult:
 
 @router.post("/rebuild", response_model=PlanResult)
 def rebuild(body: PlanEdit, user: dict = Depends(current_user)) -> PlanResult:
-    return _out(service.rebuild(body))
+    out = _out(service.rebuild(body))
+    note_use(user, "plan-edit")  # 표를 고쳐 다시 만들었는지 — 칸마다 부르므로 하루 한 번만 남는다(내용 없음)
+    return out
 
 
 class SuggestOut(BaseModel):
