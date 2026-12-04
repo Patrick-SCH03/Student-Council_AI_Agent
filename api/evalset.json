@@ -387,7 +387,7 @@
       "id": "audit-election-special",
       "query": "중앙선거관리위원회 특별감사에서는 어떤 처분이 있었나요?",
       "expect_route": "regulation",
-      "expect_sources": ["24-2_중앙선거관리위원회_특별감사_보고서"],
+      "expect_sources": ["24-2_중앙선거관리위원회_특별감사_보고서", "25-1_중앙선거관리위원회_특별감사_보고서"],
       "expect_keywords": ["처분"],
       "forbid_names": true,
       "expect_risk": ["낮음"]
@@ -481,7 +481,7 @@
       "id": "notice-arts-24-1",
       "query": "2024학년도 1학기 예술체육대학 정기감사 처분 결과를 알려주세요",
       "expect_route": "regulation",
-      "expect_sources": ["24-1_예술체육대학_정기감사결과_공고요약"],
+      "expect_sources": ["24-1_예술체육대학_정기감사_보고서"],
       "expect_keywords": ["처분"],
       "forbid_names": true,
       "expect_risk": ["낮음"]
@@ -499,7 +499,7 @@
       "id": "notice-nursing-26-1",
       "query": "간호대학 2026학년도 1학기 감사 처분 결과는 어떻게 되나요?",
       "expect_route": "regulation",
-      "expect_sources": ["26-1_간호대학_정기감사결과_공고요약"],
+      "expect_sources": ["26-1_간호대학_정기감사_보고서"],
       "expect_keywords": ["처분"],
       "forbid_names": true,
       "expect_risk": ["낮음"]

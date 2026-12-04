@@ -2607,6 +2607,34 @@ def _():
     assert out.count("[이름]") >= 3 and "[학번]" in out and "(주민등록번호 비공개)" in out, out  # 등록 실명은 ○○○로 먼저 가려진다
 
 
+@case("규정 질문 근거: 감사보고서 명단의 학번은 모델에 넣기 전에 지우고 금액·연도는 남긴다, 문서 검토 금액은 그대로 (v3.9.4)")
+def _():
+    import re
+
+    from app.agents.graph import _format_hits
+    from app.privacy import hide_student_ids, mask_text
+
+    prompt = _format_hits([{"source_file": "25-1_가단위_정기감사_보고서.pdf",
+                            "text": "소속 직위 학번 성명 | 사학과 학생회장 12241234 | 문과대학 12209876 | 총액 12000000원"}])
+    assert "12241234" not in prompt and "12209876" not in prompt and prompt.count("(학번 비공개)") == 2, prompt
+    assert "12000000원" in prompt, prompt
+    for hidden in ("학번: 12241234, 성명: 가나다", "12241234,12209876", "학번은 12241234.", "12241234-가나다", "가나다-12241234",
+                   "No.12241234", "학번12241234", "(12241234)", "12241234 원가나", "12241234원우회장", "12241234\t원가나",
+                   "학번: 122412345 / 성명"):
+        out = hide_student_ids(hidden)
+        assert not re.search(r"12[0-3]\d{5}", out) and "(학번 비공개)" in out, (hidden, out)
+    assert hide_student_ids("12241234, 12209876, 12231111").count("(학번 비공개)") == 3
+    # 금액·계좌·소수·연도·조항·2040학번 이후(12[4-9]…: 아직 없음 — 금액 오탐을 줄이려 뺀다)는 남긴다
+    for kept in ("총액 12000000원", "12000000 원", "12000000\n원", "12300000만원", "12000000원을", "12000000원이", "12,201,234원",
+                 "2026학년도", "B2=12201234.5", "3.12201234", "110-123-12201234", "제12조", "12401234"):
+        assert hide_student_ids(kept) == kept, (kept, hide_student_ids(kept))
+    # 문서 검토·업무 도구가 거치는 mask_text는 엑셀 셀 값을 지우지 않는다
+    assert mask_text("B2 | 12300000") == "B2 | 12300000"
+    # 개선 자료 가명 처리: 이메일 아이디 속 학번은 이메일째 가린다
+    from app.contrib import deidentify
+    assert "inha.edu" not in deidentify("메일 12241234@inha.edu 학번 12241234"), deidentify("메일 12241234@inha.edu")
+
+
 @case("개선 자료: 허락(contribute)한 요청만 가명 처리해 보관, 고친 값은 본인 자료에만 붙고, 본인이 모두 지울 수 있다")
 def _():
     import io
