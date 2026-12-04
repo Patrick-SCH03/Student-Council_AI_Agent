@@ -888,6 +888,123 @@ test("사령: 인사명령 꼴 — 학과·학년·성명·직책, 任命/免職
   assert.doesNotMatch(xml, /PAGE/); // 쪽 번호 없음
 });
 
+test("회의 공고: 정족수는 회의 종류대로 — 단과대학 총회는 1/3로 개의하되 과반 출석이어야 의결, 가부동수는 부결, 재적 과반 찬성 안건", async () => {
+  const { itemOutcome, meetingChecks, daysBetween } = await import("../src/lib/writer.ts");
+  const it = (yes, no = 0, abstain = 0, rule = "normal") => ({ title: "안건", rule, yes, no, abstain });
+  assert.deepEqual(itemOutcome(it(6, 4), 20, 11).pass, true); // 재적 20 · 출석 11 · 찬성 6 > 5.5
+  assert.equal(itemOutcome(it(5, 3, 3), 20, 11).pass, false); // 기권도 출석 — 5는 과반이 아니다
+  assert.equal(itemOutcome(it(5, 5), 20, 10).void, true); // 출석 10은 재적 20의 과반이 아니다 — 의결 불가
+  assert.equal(itemOutcome(it(6, 6), 20, 12).pass, false); // 가부동수 부결
+  assert.equal(itemOutcome(it(10, 0, 0, "absolute"), 20, 12).pass, false); // 재적 과반 찬성은 11명
+  assert.equal(itemOutcome(it(11, 0, 0, "absolute"), 20, 12).pass, true);
+  assert.equal(itemOutcome(it(null), 20, 12), null);
+  const base = { kind: "result", body: "가나대학 대의원회", name: "정기총회", when: "2026-09-09T18:00", place: "", posted: "2026-09-10", head: "", items: [it(5, 1)] };
+  const college = meetingChecks({ ...base, level: "college", seats: 21, present: 7 });
+  assert.ok(college.some((c) => c.ok && /3분의 1 이상 출석으로 개의/.test(c.text)));
+  assert.ok(college.some((c) => !c.ok && /의결할 수 없어요/.test(c.text)));
+  const central = meetingChecks({ ...base, level: "central", seats: 21, present: 7 });
+  assert.ok(central.some((c) => !c.ok && /개의할 수 없어요/.test(c.text)));
+  assert.ok(meetingChecks({ ...base, level: "central", seats: 10, present: 12 }).some((c) => /재적 10명보다 많아요/.test(c.text)));
+  assert.ok(meetingChecks({ ...base, level: "central", seats: 10, present: 6, items: [it(5, 2, 1)] }).some((c) => /합계 8명이 출석 6명보다/.test(c.text)));
+  // 개회 공고: 7일 전 — 9. 2. 공고, 9. 9. 회의는 지킨 것, 9. 3. 공고는 늦음
+  assert.equal(daysBetween("2026-09-02", "2026-09-09T18:00"), 7);
+  const notice = { ...base, kind: "notice", level: "central", place: "본관", seats: null, present: null };
+  assert.ok(meetingChecks({ ...notice, posted: "2026-09-01" }).some((c) => c.ok && /7일 전 공고 기준을 지켜요/.test(c.text)));
+  assert.ok(meetingChecks({ ...notice, posted: "2026-09-03" }).some((c) => !c.ok && /2026-09-02까지/.test(c.text)));
+  assert.ok(!meetingChecks({ ...notice, level: "standing", posted: "2026-09-08" }).some((c) => /7일/.test(c.text))); // 상임위는 7일 규정 없음
+});
+
+test("회의 공고 Word: 개회는 일시(요일)·장소·안건, 결과는 표결과 가결/부결, 명의는 기구 의장", async () => {
+  const { meetingBlocks, whenText } = await import("../src/lib/office/forms.ts");
+  const { blocksText } = await import("../src/lib/office/blocks.ts");
+  assert.equal(whenText("2026-09-09T18:30"), "2026. 9. 9.(수) 18:30");
+  const m = {
+    kind: "notice", level: "college", body: "가나대학 대의원회", name: "2학기 3차 정기총회", when: "2026-09-09T18:30", place: "본관 101호",
+    posted: "2026-09-01", seats: 20, present: 12, head: "", items: [{ title: "사업계획서 인준의 건", rule: "normal", yes: 7, no: 5, abstain: 0 }],
+  };
+  const notice = blocksText(meetingBlocks(m));
+  assert.match(notice, /개 회 공 고/);
+  assert.match(notice, /2026\. 9\. 9\.\(수\) 18:30/);
+  assert.match(notice, /사업계획서 인준의 건/);
+  assert.match(notice, /인하대학교 가나대학 대의원회 의장/);
+  const result = blocksText(meetingBlocks({ ...m, kind: "result" }));
+  assert.match(result, /재적 20명 중 12명 출석/);
+  assert.match(result, /사업계획서 인준의 건 \| 7 \| 5 \| 0 \| 가결/);
+});
+
+test("봉사장학금 공개: 동의한 사람만 이름 한 글자 *, 입학연도만, 비동의는 수만, 지급일 15일 기한", async () => {
+  const { maskName, entryYear, scholarChecks } = await import("../src/lib/writer.ts");
+  const { scholarBlocks } = await import("../src/lib/office/forms.ts");
+  const { blocksText } = await import("../src/lib/office/blocks.ts");
+  assert.equal(maskName("가나다"), "가*다");
+  assert.equal(maskName("가나"), "가*");
+  assert.equal(maskName("남궁가나"), "남*가나");
+  assert.equal(maskName("가*다"), "가*다");
+  assert.equal(entryYear("2023"), "2023");
+  assert.equal(entryYear("23학번"), "2023");
+  assert.equal(entryYear("12231234"), ""); // 학번은 싣지 않는다
+  const s = {
+    org: "가나다학과 학생회", term: "2026학년도 2학기", paid: "2026-09-30", posted: "2026-10-10", unit: "원", head: "",
+    rows: [
+      { name: "가나다", dept: "가나다학과", year: "23", role: "학생회장", amount: 1500000, agree: true },
+      { name: "라마바", dept: "가나다학과", year: "12241234", role: "사무국장", amount: 800000, agree: true },
+      { name: "사아자", dept: "가나다학과", year: "2024", role: "기획국장", amount: 800000, agree: false },
+    ],
+  };
+  const text = blocksText(scholarBlocks(s));
+  assert.match(text, /가\*다 \| 가나다학과 \| 2023 \| 학생회장 \| 1,500,000원/);
+  assert.doesNotMatch(text, /사아자|사\*자|12241234|라마바/);
+  assert.match(text, /동의하지 않은 임원: 1명/);
+  const checks = scholarChecks(s);
+  assert.ok(checks.some((c) => c.ok && /2026-10-15까지/.test(c.text)));
+  assert.ok(checks.some((c) => !c.ok && /입학연도는/.test(c.text)));
+  assert.ok(scholarChecks({ ...s, posted: "2026-10-20" }).some((c) => !c.ok && /20일째/.test(c.text)));
+  assert.ok(scholarChecks({ ...s, unit: "%" }).some((c) => !c.ok && /100%를 넘는/.test(c.text)));
+});
+
+test("Fable 리뷰(12-04): 띄어 쓴 이름·괄호 속 학번·학과 칸 숫자는 공고문에 안 나가고, 맞지 않는 표결·개의 미달은 결과 칸을 비운다", async () => {
+  const { maskName, entryYear, scholarChecks, itemOutcome, meetingChecks } = await import("../src/lib/writer.ts");
+  const { scholarBlocks, meetingBlocks } = await import("../src/lib/office/forms.ts");
+  const { blocksText } = await import("../src/lib/office/blocks.ts");
+  assert.equal(maskName("가 나다"), "가*다");
+  assert.equal(maskName("가나다(12231234)"), "가*다");
+  assert.equal(maskName("가나다*"), "가*다");
+  assert.equal(entryYear("99"), "");
+  assert.equal(entryYear("1234"), "");
+  const s = {
+    org: "가나다학과 학생회", term: "2026학년도 2학기", paid: "2026-09-30", posted: "2026-09-20", unit: "원", head: "",
+    rows: [{ name: "가나다", dept: "가나다학과 12231234", year: "2023", role: "회장 010-1234-5678", amount: 1000000, agree: true }],
+  };
+  const text = blocksText(scholarBlocks(s));
+  assert.doesNotMatch(text, /12231234|010-1234/);
+  assert.ok(scholarChecks(s).some((c) => !c.ok && /학번·전화/.test(c.text)));
+  assert.ok(scholarChecks(s).some((c) => !c.ok && /지급일보다 앞서요/.test(c.text)));
+  const it = (yes, no, abstain, rule = "normal") => ({ title: "안건", rule, yes, no, abstain });
+  assert.equal(itemOutcome(it(7, 0, 0), 10, 6), null); // 찬성이 출석보다 많다
+  assert.equal(itemOutcome(it(9, 0, 0, "absolute"), 10, 6), null);
+  const m = { kind: "result", level: "central", body: "총대의원회", name: "정기총회", when: "", place: "", posted: "", head: "", seats: 20, present: 5, items: [it(5, 0, 0)] };
+  assert.match(blocksText(meetingBlocks(m)), /안건 \| 5 \| 0 \| 0 \| $/m); // 개의 미달이면 결과 칸을 비운다
+  const notice = { ...m, kind: "notice", when: "2026-09-09T18:00", place: "본관" };
+  assert.ok(meetingChecks({ ...notice, posted: "2026-09-10" }).some((c) => !c.ok && /회의일보다 늦어요/.test(c.text)));
+  assert.ok(meetingChecks({ ...notice, posted: "2026-09-02" }).some((c) => c.ok && /하루 일찍/.test(c.text)));
+});
+
+test("결의서: 직책에 따라 인준·권한대행·직무대행 예산 제한을 알리고, 학번은 손으로 채울 칸", async () => {
+  const { pledgeChecks } = await import("../src/lib/writer.ts");
+  const { pledgeBlocks } = await import("../src/lib/office/forms.ts");
+  const { blocksText } = await import("../src/lib/office/blocks.ts");
+  const p = { org: "가나대학 학생회", role: "기획국장", name: "가나다", dept: "가나다학과", history: "2026-1 기획국원", body: "성실히 하겠습니다.", date: "2026-09-01" };
+  assert.ok(pledgeChecks(p).some((c) => /단과대학 국장급 임원은 단과대학 대의원총회의 인준/.test(c.text)));
+  assert.ok(pledgeChecks({ ...p, role: "학생회장 직무대행" }).some((c) => /준예산/.test(c.text)));
+  assert.ok(pledgeChecks({ ...p, role: "학생회장 권한대행" }).some((c) => /재적 대의원 과반수의 찬성/.test(c.text)));
+  assert.ok(pledgeChecks({ ...p, body: "" }).some((c) => !c.ok && /결의 내용/.test(c.text)));
+  const text = blocksText(pledgeBlocks(p));
+  assert.match(text, /가나대학 학생회 기획국장/);
+  assert.match(text, /학 {4}번 \| $/m);
+  assert.match(text, /2026\. 9\. 1\./);
+  assert.match(text, /결의자 : 가나다/);
+});
+
 test("작성자 정보: 계정별로 기구·대수를 기억하고, 빈 값으로 지난 값을 지우지 않는다", async () => {
   const { loadProfile, rememberProfile } = await import("../src/lib/profile.ts");
   const map = new Map();

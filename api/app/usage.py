@@ -21,7 +21,7 @@ from app.privacy import brief
 router = APIRouter(prefix="/api/usage", dependencies=[Depends(origin_guard)])  # 읽기 외 요청은 Origin 검사 (CSRF)
 
 # 화면의 id와 같아야 한다 — web/src/app/write/page.tsx KINDS, web/src/lib/checklists.ts CHECKLISTS, auditkit-model KIT(12칸)
-WRITE_FORMS = ("payment", "incident", "change", "letter", "appoint", "settle", "minutes")
+WRITE_FORMS = ("payment", "incident", "change", "letter", "appoint", "pledge", "meeting", "scholar", "settle", "minutes")
 CHECKLIST_TOPICS = ("fee", "privacy", "liquor", "sponsor", "copyright", "groupbuy", "safety")
 AUDIT_SLOTS = range(1, 13)
 
