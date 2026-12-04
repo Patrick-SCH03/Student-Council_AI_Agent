@@ -14,10 +14,10 @@ import {
   fetchMember,
   fetchMembers,
   logoutMember,
-  routeLabel,
 } from "@/lib/admin-users";
 import { AuthError } from "@/lib/api";
 import { usd } from "@/lib/format";
+import { toolLabel } from "@/lib/tool-labels";
 
 import { CARD_SHADOW } from "./parts";
 
@@ -46,7 +46,7 @@ function Detail({ d, busy, onAction }: { d: MemberDetail; busy: boolean; onActio
           <ul className="mt-1.5 space-y-1">
             {d.by_route.map((r) => (
               <li key={r.route} className="flex justify-between gap-2">
-                <span className="text-slate-700">{routeLabel(r.route)}</span>
+                <span className="text-slate-700">{toolLabel(r.route)}</span>
                 <span className="tabular-nums text-slate-500">
                   {r.uses}회{r.errors ? ` · 실패 ${r.errors}` : ""} · {usd(r.cost_usd)}
                 </span>
@@ -66,7 +66,7 @@ function Detail({ d, busy, onAction }: { d: MemberDetail; busy: boolean; onActio
           {d.recent.map((r, i) => (
             <li key={i} className="flex justify-between gap-2">
               <span className={r.status === "ok" ? "text-slate-700" : "text-rose-700"}>
-                {routeLabel(r.route)}
+                {toolLabel(r.route)}
                 {r.status !== "ok" && " (실패)"}
               </span>
               <span className="shrink-0 tabular-nums text-slate-500">{when(r.ts)}</span>

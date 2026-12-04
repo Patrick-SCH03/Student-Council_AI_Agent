@@ -26,6 +26,7 @@ import {
 import EventsSettings from "./EventsSettings";
 import MembersPanel from "./MembersPanel";
 import NoticeSettings from "./NoticeSettings";
+import MenuUsage from "./MenuUsage";
 import ToolUsage from "./ToolUsage";
 
 export default function StatsPage() {
@@ -173,12 +174,12 @@ export default function StatsPage() {
 
       <div className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-3">
         <StatTile
-          label="오늘 질의"
+          label="오늘 규정 질문"
           value={`${fmt(stats.today.count)}건`}
           sub={stats.today.count ? `평균 ${stats.today.avg_elapsed.toFixed(1)}초` : undefined}
         />
         <StatTile
-          label="누적 질의"
+          label="누적 규정 질문"
           value={`${fmt(stats.totals.count)}건`}
           sub={[
             stats.totals.errors ? `오류 ${stats.totals.errors}건` : "오류 0건",
@@ -200,12 +201,14 @@ export default function StatsPage() {
             `오늘 ${usd(stats.cost.today_usd)}`,
             // 요청별 비용 기록 이전 행은 모델 구분 없이 토큰 합으로 추정한 값이다
             stats.cost.estimated_usd ? `토큰 합 추정분 ${usd(stats.cost.estimated_usd)} 포함` : null,
+            // 규정 질문 + 업무 도구 전체 지출 — 업무 도구 몫은 아래 메뉴별 사용 현황에서 나눠 본다
+            stats.cost.tools_usd ? `업무 도구 ${usd(stats.cost.tools_usd)} 포함` : null,
           ]
             .filter(Boolean)
             .join(" · ")}
         />
-        <StatTile label="토큰 사용량" value={fmt(totalTokens)} sub={`오늘 ${fmt(todayTokens)}`} />
-        <StatTile label="평균 응답 시간" value={`${stats.totals.avg_elapsed.toFixed(1)}초`} />
+        <StatTile label="규정 질문 토큰" value={fmt(totalTokens)} sub={`오늘 ${fmt(todayTokens)}`} />
+        <StatTile label="규정 질문 평균 응답" value={`${stats.totals.avg_elapsed.toFixed(1)}초`} />
       </div>
 
       {stats.stages && stats.stages.samples > 0 && (
@@ -217,7 +220,7 @@ export default function StatsPage() {
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
         <div className="flex flex-col gap-4 lg:col-span-2">
           <DailyBars
-            title="일별 질의 수 (최근 14일)"
+            title="일별 규정 질문 수 (최근 14일)"
             unit="건"
             data={stats.daily.map((d) => ({
               date: d.date,
@@ -269,6 +272,8 @@ export default function StatsPage() {
           </div>
         </div>
       </div>
+
+      {stats.menus && <MenuUsage data={stats.menus} />}
 
       <ToolUsage tools={stats.tools ?? []} findings={stats.finding_codes ?? []} />
 

@@ -9,9 +9,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { LoginCard } from "@/components/auth/Account";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { Spinner } from "@/components/chat/parts";
-import { Area, DateField, FileButton, Form, INPUT, Num, Text } from "@/components/form/Fields";
+import { Area, DateField, FileButton, Form, INPUT, Num, Text, UsageScope } from "@/components/form/Fields";
 import { FindingSections, type NotesState } from "@/components/review/Report";
 import PageHeader from "@/components/shell/PageHeader";
+import { trackUse } from "@/lib/usage";
 import SaveButton from "@/components/workspace/SaveButton";
 import { word } from "@/lib/office/download";
 import { planDocBlocks, planFileName } from "@/lib/office/forms";
@@ -382,7 +383,10 @@ function Result({
     };
   }, [edits, lines, reserve, base, onResult, problem]);
 
-  const copy = () => copyText(result.text);
+  const copy = () => {
+    copyText(result.text);
+    trackUse("plan-copy");
+  };
 
   return (
     <section className={`p-5 sm:p-6 ${CARD}`}>
@@ -423,7 +427,9 @@ function Result({
           <button type="button" onClick={copy} disabled={pending} className={`${BTN_MD} ${BTN_SECONDARY}`}>
             {copied ? "복사했어요" : "양식 복사"}
           </button>
-          <FileButton file={word(planFileName(plan.request), () => planDocBlocks(plan.request, result.blocks))} disabled={pending} />
+          <UsageScope.Provider value="plan-word">
+            <FileButton file={word(planFileName(plan.request), () => planDocBlocks(plan.request, result.blocks))} disabled={pending} />
+          </UsageScope.Provider>
         </div>
       </div>
     </section>

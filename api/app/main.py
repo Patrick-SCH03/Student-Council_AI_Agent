@@ -38,6 +38,7 @@ from app.rag import store
 from app.minutes import api as minutes_api
 from app.plan import api as plan_api
 from app.law import api as law_api
+from app import usage
 from app.auditkit import api as auditkit_api
 from app.review import api as review_api
 from app.review import service as review_service
@@ -216,6 +217,7 @@ app.include_router(law_api.router)
 app.include_router(minutes_api.router)
 app.include_router(ledger.router)
 app.include_router(contrib.router)
+app.include_router(usage.router)
 
 
 class HistoryItem(BaseModel):

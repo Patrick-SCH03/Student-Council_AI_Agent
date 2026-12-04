@@ -2,13 +2,18 @@
 
 // 양식 화면 공통 입력 칸과 결과 카드 (문서 작성·기획 도우미)
 
-import { useId, useState } from "react";
+import { createContext, useContext, useId, useState } from "react";
 
 import { parseWon } from "@/lib/review-model";
+import { trackUse } from "@/lib/usage";
 import { BTN_MD, BTN_PRIMARY, BTN_SECONDARY, CARD, INPUT, SECTION_TITLE } from "@/lib/ui";
 import { useCopy } from "@/lib/useCopy";
 import { type FileSpec, saveBlob } from "@/lib/office/download";
 import type { Check } from "@/lib/writer";
+
+/** 받기 버튼(FileButton)·결과 카드(Output)가 어느 기능의 결과물인지 — 예: 'write-letter' (app/usage.py ALLOWED).
+ * 비어 있으면 사용 기록을 남기지 않는다 */
+export const UsageScope = createContext<string>("");
 
 export { INPUT };
 
@@ -123,6 +128,7 @@ export function DateField({ label, value, onChange }: { label: string; value: st
 export function FileButton({ file, disabled }: { file: FileSpec; disabled?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const scope = useContext(UsageScope); // 어느 기능의 결과물인지 — 관리자 패널 사용 현황용(내용 없음)
   return (
     <>
       {error && <span className="self-center text-[13px] font-semibold text-rose-600">{error}</span>}
@@ -134,7 +140,9 @@ export function FileButton({ file, disabled }: { file: FileSpec; disabled?: bool
           setError(null);
           try {
             saveBlob(await file.make(), file.name);
+            trackUse(scope);
           } catch {
+            trackUse(scope, true);
             setError("파일을 만들지 못했어요. 다시 눌러 주세요.");
           } finally {
             setBusy(false);
@@ -164,6 +172,7 @@ export function Output({
   file: FileSpec;
 }) {
   const [copied, copy] = useCopy();
+  const scope = useContext(UsageScope);
   return (
     <section className={`mt-4 p-5 sm:p-6 print:border-0 print:p-0 print:shadow-none ${CARD}`}>
       <ul className="space-y-1.5 print:hidden">
@@ -181,7 +190,14 @@ export function Output({
       )}
       <div className="mt-4 flex flex-wrap justify-end gap-2 print:hidden">
         {actions}
-        <button type="button" onClick={() => copy(text)} className={`${BTN_MD} ${BTN_SECONDARY}`}>
+        <button
+          type="button"
+          onClick={() => {
+            copy(text);
+            if (scope) trackUse(`${scope}-copy`);
+          }}
+          className={`${BTN_MD} ${BTN_SECONDARY}`}
+        >
           {copied ? "복사했어요" : "복사"}
         </button>
         <FileButton file={file} />

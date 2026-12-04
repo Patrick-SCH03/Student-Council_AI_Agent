@@ -12,10 +12,13 @@ api/private_names.txt
 
 # 런타임 생성물 (벡터 DB · SQLite)
 api/data/
+api/data-*/
 *.sqlite3
+*.sqlite3-*
 
 # 실제 규정 문서 (내부 문서 보호 — README만 추적)
-documents/*.pdf
+documents/*
+!documents/README.md
 
 # Node
 node_modules/

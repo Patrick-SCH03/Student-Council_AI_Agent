@@ -8,7 +8,7 @@ import { type Limits, updateLimits } from "@/lib/api";
 import { CARD_SHADOW } from "@/lib/ui";
 
 export { CARD_SHADOW };
-import { fmt } from "@/lib/format";
+import { fmt, todayKst } from "@/lib/format";
 import { LIMIT_MAX, parseLimit } from "@/lib/limits";
 
 
@@ -66,6 +66,8 @@ export type Stats = {
     today_usd: number;
     // total_usd 중 모델별 기록 없이 토큰 합으로 추정한 몫 (요청별 비용 기록 이전)
     estimated_usd: number;
+    // total_usd 중 업무 도구 몫 (질의 타일·추이는 규정 질문만 센다)
+    tools_usd?: number;
   };
   limits: Limits;
   feedback: Feedback;
@@ -77,6 +79,8 @@ export type Stats = {
   // 업무 도구 사용 지표·점검 종류별 건수 (최근 30일, 내용 없음 — ToolUsage.tsx)
   tools?: import("./ToolUsage").ToolRow[];
   finding_codes?: import("./ToolUsage").FindingRow[];
+  // 사이드바 업무 메뉴별 사용 현황 (최근 30일, 관리자 계정 제외 — MenuUsage.tsx)
+  menus?: import("./MenuUsage").MenuStats;
 };
 
 export const FALLBACK_STAGE_NOTES: Record<string, string> = {
@@ -173,9 +177,10 @@ export function DailyBars({
   const byDate = new Map(data.map((d) => [d.date, d]));
   const days: { date: string; value: number; tooltip?: string }[] = [];
   for (let i = 13; i >= 0; i--) {
+    // 서버의 일별 집계는 한국 자정 기준 — UTC(toISOString)로 날짜를 만들면 한국 오전 9시 전에 하루씩 밀린다
     const d = new Date();
     d.setDate(d.getDate() - i);
-    const key = d.toISOString().slice(0, 10);
+    const key = todayKst(d);
     const row = byDate.get(key);
     days.push({ date: key, value: row?.value ?? 0, tooltip: row?.tooltip });
   }

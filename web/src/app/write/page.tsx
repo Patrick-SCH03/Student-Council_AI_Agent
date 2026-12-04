@@ -4,7 +4,7 @@
 
 import { Fragment, useEffect, useState } from "react";
 
-import { Area, Form, INPUT, Num, Output, Text } from "@/components/form/Fields";
+import { Area, Form, INPUT, Num, Output, Text, UsageScope } from "@/components/form/Fields";
 import { blocksText } from "@/lib/office/blocks";
 import { docName, excelBlob, fileName, word } from "@/lib/office/download";
 import { appointBlocks, changeBlocks, incidentBlocks, letterBlocks, paymentBlocks } from "@/lib/office/forms";
@@ -17,6 +17,7 @@ import { loadLetterhead, loadProfile, rememberLetterhead, setProfileOrg } from "
 import { parseWon } from "@/lib/review-model";
 import { type ProjectSummary, parseBudgets, parseSpends, settle, settleIssues, settleTsv } from "@/lib/settle";
 import { BTN_GHOST, BTN_SM, PAGE } from "@/lib/ui";
+import { WRITE_FORMS, type WriteFormId } from "@/lib/write-forms";
 import {
   type AppointInput,
   CAUSES,
@@ -483,15 +484,16 @@ function SettleForm({ org }: OrgProps) {
   );
 }
 
-const KINDS: { id: string; label: string; Form: (props: OrgProps) => React.ReactNode }[] = [
-  { id: "payment", label: "지급 확인서", Form: PaymentForm },
-  { id: "incident", label: "경위서", Form: IncidentForm },
-  { id: "change", label: "예산 변경 사유서", Form: ChangeForm },
-  { id: "letter", label: "공문", Form: LetterForm },
-  { id: "appoint", label: "사령 공고", Form: AppointForm },
-  { id: "settle", label: "정산표", Form: SettleForm },
-  { id: "minutes", label: "회의록 정리", Form: MinutesForm },
-];
+const FORMS: Record<WriteFormId, (props: OrgProps) => React.ReactNode> = {
+  payment: PaymentForm,
+  incident: IncidentForm,
+  change: ChangeForm,
+  letter: LetterForm,
+  appoint: AppointForm,
+  settle: SettleForm,
+  minutes: MinutesForm,
+};
+const KINDS = WRITE_FORMS.map((k) => ({ ...k, Form: FORMS[k.id] }));
 
 export default function WritePage() {
   const [kind, setKind] = useState(KINDS[0].id);
@@ -547,7 +549,10 @@ export default function WritePage() {
           />
         </label>
         {/* 계정이 바뀌면 양식을 새로 — 앞 계정의 연락처가 다음 계정 열쇠로 저장되지 않게 */}
-        <Active key={`${kind}:${owner ?? ""}`} org={org} owner={owner} />
+        {/* Word·엑셀 받기를 양식 종류별로 센다(내용 없음) — 관리자 패널 '메뉴별 사용 현황' */}
+        <UsageScope.Provider value={`write-${kind}`}>
+          <Active key={`${kind}:${owner ?? ""}`} org={org} owner={owner} />
+        </UsageScope.Provider>
       </RequireLogin>
     </div>
   );

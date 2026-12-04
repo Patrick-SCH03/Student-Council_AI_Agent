@@ -8,6 +8,7 @@ import { Spinner } from "@/components/chat/parts";
 import SaveButton from "@/components/workspace/SaveButton";
 import { type Finding, type Fix, LEVELS, type Level, checklistTopic, reportText } from "@/lib/review";
 import { BTN_GHOST, BTN_MD, BTN_PRIMARY, BTN_SECONDARY, BTN_SM, CARD, SECTION_TITLE } from "@/lib/ui";
+import { trackUse } from "@/lib/usage";
 
 const TONE: Record<Level, { card: string; badge: string }> = {
   "위반 소지": { card: "border-rose-200 bg-rose-50/50", badge: "bg-rose-600" },
@@ -236,7 +237,14 @@ export default function Report({
       <div className="mt-7 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-5">
         <p className="text-[12px] text-slate-500">AI 점검은 참고용이에요.</p>
         <div className="flex flex-wrap justify-end gap-2">
-          <button type="button" onClick={onEdit} className={`${BTN_MD} ${BTN_SECONDARY}`}>
+          <button
+            type="button"
+            onClick={() => {
+              trackUse("review-table"); // 읽어 온 표를 고치러 갔는지 — 표 읽기 정확도를 보는 신호(내용 없음)
+              onEdit();
+            }}
+            className={`${BTN_MD} ${BTN_SECONDARY}`}
+          >
             읽어 온 표 고치기
           </button>
           <SaveButton key={`${all.length}-${notesState}`} kind="review" title={title} text={reportText(title, all)} disabled={notesState === "loading"} />

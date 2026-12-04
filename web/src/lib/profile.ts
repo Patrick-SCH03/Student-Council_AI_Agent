@@ -31,7 +31,7 @@ export function setProfileOrg(owner: string, org: string, store: Store | null = 
 }
 
 /** 계정별로 이 브라우저에 두는 것들 — 계정을 지우거나 정리하면 모두 지운다(auth.forgetLocal) */
-const ACCOUNT_PREFIXES = ["workspace", "profile", "letterhead", "audit-kit"] as const;
+const ACCOUNT_PREFIXES = ["workspace", "profile", "letterhead", "audit-kit", "used-open"] as const;
 
 export function forgetLocal(email: string, store: Pick<Storage, "removeItem"> | null): void {
   for (const prefix of ACCOUNT_PREFIXES) store?.removeItem(`${prefix}:${email}`);

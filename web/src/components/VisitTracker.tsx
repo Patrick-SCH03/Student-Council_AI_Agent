@@ -7,6 +7,7 @@ import { usePathname } from "next/navigation";
 import { useEffect } from "react";
 
 import { API_BASE, getVisitorId } from "@/lib/api";
+import { todayKst } from "@/lib/format";
 
 export default function VisitTracker() {
   const pathname = usePathname();
@@ -17,8 +18,7 @@ export default function VisitTracker() {
     if (!visitorId) return;
     try {
       // 서버의 '오늘'과 같은 한국 날짜 기준 (UTC면 한국 오전 9시 전 방문이 전날로 잡힌다)
-      const kst = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
-      const todayKey = `visited-${kst}`;
+      const todayKey = `visited-${todayKst()}`;
       if (localStorage.getItem(todayKey)) return;
       fetch(`${API_BASE}/api/track`, {
         method: "POST",

@@ -42,6 +42,7 @@ import {
 } from "@/lib/auditkit";
 import type { Level } from "@/lib/review";
 import { BTN_MD, BTN_PRIMARY, BTN_SECONDARY, BTN_SM, SECTION_TITLE } from "@/lib/ui";
+import { trackUse } from "@/lib/usage";
 import { listZip, readZipEntry } from "@/lib/zip";
 
 /** max: zip 안 파일을 풀 크기 상한 (서버로 읽을 땐 기본값, 제출용 zip에 옮길 땐 크게) */
@@ -341,6 +342,7 @@ export default function AuditKit() {
       notes.push(`칸에 넣지 못한 것 ${unit.extra.length}개(${unit.extra.slice(0, 4).join(", ")}${unit.extra.length > 4 ? " 등" : ""})는 맞는 칸에 직접 넣어 주세요.`);
     setBulk(null);
     setBulkNote(notes.join(" "));
+    trackUse("audit-bulk");
   };
 
   const pickBulk = (source: Source) => {
@@ -382,6 +384,7 @@ export default function AuditKit() {
 
   const run = async () => {
     reset();
+    trackUse("audit-check");
     const id = runId.current;
     const alive = () => runId.current === id;
     const ctrl = new AbortController();
@@ -525,7 +528,9 @@ export default function AuditKit() {
       a.download = "정기감사 제출 자료.zip";
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      trackUse("audit-zip"); // 관리자 패널 사용 현황(내용 없음)
     } catch (e) {
+      trackUse("audit-zip", true);
       setZipError(e instanceof Error ? e.message : "zip을 만들지 못했어요.");
     } finally {
       setZipping(false);
@@ -639,6 +644,7 @@ export default function AuditKit() {
                   if (!part.files.length && !part.dirs.length && !part.none) return; // 빈 것을 넣어도 결과는 그대로 (리뷰 L7)
                   reset();
                   add(no, source, part);
+                  trackUse(`audit-slot-${no}`); // 어느 칸에 자료를 넣었는지(파일 이름·내용 없음)
                 }}
                 labels={["파일 넣기", "폴더 넣기"]}
                 className={(over) => `rounded-2xl border bg-white p-4 transition ${over ? "border-slate-900 bg-slate-50" : "border-slate-200"}`}
@@ -660,7 +666,10 @@ export default function AuditKit() {
                       type="button"
                       aria-pressed={s.none}
                       disabled={busy}
-                      onClick={() => setSlots((prev) => ({ ...prev, [no]: { ...EMPTY, none: !s.none } }))}
+                      onClick={() => {
+                        if (!s.none) trackUse(`audit-none-${no}`);
+                        setSlots((prev) => ({ ...prev, [no]: { ...EMPTY, none: !s.none } }));
+                      }}
                       className={`${BTN_SM} ${s.none ? BTN_PRIMARY : BTN_SECONDARY}`}
                     >
                       자료 없음

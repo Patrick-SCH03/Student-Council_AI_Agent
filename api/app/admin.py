@@ -231,14 +231,19 @@ def get_stats(days: int = 14):
     # 업무 도구 사용·점검 종류별 건수 (내용 없음) — 개선할 곳을 고르는 근거
     stats["tools"] = db.tool_usage(30)
     stats["finding_codes"] = db.finding_stats(30)
+    stats["menus"] = db.menu_usage(30)
     # 요청별 비용이 있는 행은 그 값을, 도입 전 행은 토큰 합으로 추정해 더한다 (USD만 쓴다)
     legacy_usd = _legacy_cost_usd(stats["totals"]["legacy_input_tokens"], stats["totals"]["legacy_output_tokens"])
     today_legacy_usd = _legacy_cost_usd(stats["today"]["legacy_input_tokens"], stats["today"]["legacy_output_tokens"])
+    tool_cost = db.tool_cost()
     stats["cost"] = {
-        "total_usd": round(stats["totals"]["cost_usd"] + legacy_usd, 4),
-        "today_usd": round(stats["today"]["cost_usd"] + today_legacy_usd, 4),
+        # 규정 질문 + 업무 도구 — 전체 지출
+        "total_usd": round(stats["totals"]["cost_usd"] + legacy_usd + tool_cost["total"], 4),
+        "today_usd": round(stats["today"]["cost_usd"] + today_legacy_usd + tool_cost["today"], 4),
         # 위 합계 중 모델별 기록 없이 토큰 합으로 추정한 몫
         "estimated_usd": round(legacy_usd, 4),
+        # 위 합계 중 업무 도구 몫
+        "tools_usd": round(tool_cost["total"], 4),
     }
     stats["agent"] = {"model": CLAUDE_MODEL, "embedding_model": EMBEDDING_MODEL}
     return stats
