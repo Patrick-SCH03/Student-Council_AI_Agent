@@ -131,21 +131,24 @@ def _run_remote(url: str, query: str) -> dict:
     return {}
 
 
-async def _run_local(query: str) -> dict:
+async def _run_local(query: str, history: list[dict] | None = None) -> dict:
     from app.agents.graph import graph
     from app.agents.schemas import overall_risk
+    from app.pricing import cost_usd
 
     # 각 Claude 호출이 custom 스트림으로 흘리는 사용량을 합산한다
-    claude_tokens = 0
+    claude_tokens, cost = 0, 0.0
     state: dict = {}
     async for mode, payload in graph.astream(
-        {"query": query, "history": [], "citations": []},
+        {"query": query, "history": history or [], "citations": []},
         stream_mode=["values", "custom"],
     ):
         if mode == "values":
             state = payload
         elif isinstance(payload, dict) and (u := payload.get("usage")):
             claude_tokens += int(u.get("input_tokens", 0)) + int(u.get("output_tokens", 0))
+            cost += cost_usd(u.get("model", ""), int(u.get("input_tokens", 0)), int(u.get("output_tokens", 0)),
+                             int(u.get("cached_tokens", 0)))
     reviewer, auditor = state.get("reviewer"), state.get("auditor")
     markdown = state.get("final_markdown", "") or ""
     from app.privacy import mask_obj
@@ -163,6 +166,10 @@ async def _run_local(query: str) -> dict:
         "auditor": auditor.model_dump() if auditor else None,
         "_claude_tokens": claude_tokens,
         "_tokens": claude_tokens,
+        "_cost": cost,
+        # 꼬리 질문 평가용: 라우터가 이력을 보고 다시 쓴 독립 질의와 판례 확장 판단
+        "_standalone": state.get("standalone_query", ""),
+        "_precedents": bool(state.get("needs_precedents")),
     })
 
 
@@ -338,8 +345,106 @@ def _run_multihop_answers() -> int:
     return 0
 
 
+CHAT_EVALSET = Path(__file__).resolve().parent / "evalset_chat.json"
+# 화면(web/src/app/ask/page.tsx buildHistory)이 보내는 이력과 같게 만든다: 범위 밖 답은 빼고, 답은 앞부분만, 최근 몇 턴만
+CHAT_ANSWER_CHARS = 1200
+
+
+def _check_turn(turn: dict, result: dict) -> list[str]:
+    """꼬리 질문 한 턴: 일반 검사 + 재작성된 독립 질의에 앞 맥락이 들어갔는지(다른 주제는 안 끌려왔는지)."""
+    failures = _check({"expect_route": "regulation", **turn}, result)
+    standalone = result.get("_standalone", "")
+    for group in turn.get("expect_standalone", []):
+        if not any(word in standalone for word in group.split("|")):
+            failures.append(f"재작성에 '{group}' 없음: {standalone}")
+    for word in turn.get("forbid_standalone", []):
+        if word in standalone:
+            failures.append(f"재작성에 앞 주제 '{word}': {standalone}")
+    if "expect_precedents" in turn and result.get("_precedents") != turn["expect_precedents"]:
+        failures.append(f"판례 확장 {result.get('_precedents')} (기대 {turn['expect_precedents']})")
+    answer = result.get("final_markdown", "") or ""
+    for word in turn.get("forbid_keywords", []):
+        if word in answer:
+            failures.append(f"답에 '{word}'")
+    # 형식을 바꿔 달라는 요청: 결론 섹션이 그 형식인지
+    conclusion = answer.split("### 결론", 1)[-1].split("\n### ", 1)[0]
+    lines = [ln for ln in conclusion.splitlines() if ln.strip()]
+    if (want := turn.get("expect_lines")) and len(lines) != want:
+        failures.append(f"결론 {len(lines)}줄 (기대 {want}줄)")
+    if turn.get("expect_checklist") and not re.search(r"^\s*[-*] \[ \]", conclusion, re.M):
+        failures.append("결론에 체크리스트('- [ ]') 없음")
+    return failures
+
+
+def _run_chat(only: str | None, out: str | None, delay: float) -> int:
+    """대화 단위 평가: 턴마다 앞 답을 화면처럼 이력으로 넘긴다 (LLM 호출 — 턴당 약 $0.006)."""
+    from app.agents.graph import HISTORY_TURNS as CHAT_HISTORY_TURNS
+
+    convs = json.loads(CHAT_EVALSET.read_text(encoding="utf-8"))["conversations"]
+    if only:
+        wanted = {c.strip() for c in only.split(",") if c.strip()}
+        convs = [c for c in convs if c["id"] in wanted]
+    total = sum(len(c["turns"]) for c in convs)
+    print(f"대화 {len(convs)}개 · {total}턴 실행 (로컬, 이력 {CHAT_HISTORY_TURNS}턴·답 {CHAT_ANSWER_CHARS}자)\n")
+    passed, failed, cost, elapsed_all = 0, [], 0.0, []
+    transcript, follow_lengths = [], []
+    for conv in convs:
+        history: list[dict] = []
+        log = {"id": conv["id"], "turns": []}
+        for n, turn in enumerate(conv["turns"], 1):
+            if delay and (n > 1 or transcript):
+                time.sleep(delay)
+            started = time.time()
+            try:
+                result = asyncio.run(_run_local(turn["query"], history[-CHAT_HISTORY_TURNS:]))
+            except Exception as e:  # noqa: BLE001 - 한 턴 실패가 전체를 멈추지 않도록
+                failed.append((f"{conv['id']}#{n}", [f"실행 실패: {type(e).__name__}: {e}"]))
+                print(f"ERROR {conv['id']}#{n}: {type(e).__name__}: {e}")
+                break
+            elapsed = time.time() - started
+            elapsed_all.append(elapsed)
+            cost += result.get("_cost", 0.0)
+            failures = _check_turn(turn, result)
+            label = f"{conv['id']}#{n}"
+            if failures:
+                failed.append((label, failures))
+                print(f"FAIL  {label} ({elapsed:.1f}s) {turn['query']}")
+                for f in failures:
+                    print(f"        - {f}")
+            else:
+                passed += 1
+                print(f"PASS  {label} ({elapsed:.1f}s) {turn['query']}  → {result.get('_standalone', '')}")
+            answer = result.get("final_markdown", "") or ""
+            log["turns"].append({
+                "query": turn["query"], "route": result.get("route"), "standalone": result.get("_standalone"),
+                "risk": result.get("risk_level"), "precedents": result.get("_precedents"), "sources": sorted({c["source_file"] for c in result.get("citations", [])}),
+                "answer": answer, "failures": failures, "seconds": round(elapsed, 1),
+            })
+            if answer and result.get("route") != "general":
+                if n > 1:
+                    follow_lengths.append(len(answer))
+                history.append({"question": turn["query"], "answer": answer[:CHAT_ANSWER_CHARS]})
+        transcript.append(log)
+    print(f"\n{'=' * 52}")
+    print(f"통과 {passed}/{total} · 평균 응답 {sum(elapsed_all) / max(len(elapsed_all), 1):.1f}초 · 비용 ${cost:.3f}"
+          f" · 꼬리 질문 답 평균 {sum(follow_lengths) / max(len(follow_lengths), 1):,.0f}자")
+    if failed:
+        print("\n실패 턴:")
+        for label, reasons in failed:
+            print(f"  - {label}: {'; '.join(reasons)}")
+    if out:
+        Path(out).write_text(json.dumps(transcript, ensure_ascii=False, indent=1), encoding="utf-8")
+        print(f"\n대화 기록: {out}")
+    return 1 if failed else 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="답변 품질 회귀 테스트")
+    parser.add_argument(
+        "--chat", action="store_true",
+        help="꼬리 질문 대화 평가 (evalset_chat.json, LLM 호출 — 턴당 약 $0.006). --case로 대화 id를 고른다",
+    )
+    parser.add_argument("--out", help="--chat 대화 기록(JSON)을 저장할 경로")
     parser.add_argument("--url", help="배포 서버 주소 (생략 시 로컬 파이프라인 직접 실행)")
     parser.add_argument("--case", help="특정 케이스만 실행 (쉼표로 여러 개)")
     parser.add_argument(
@@ -359,6 +464,11 @@ def main() -> None:
         help="케이스 사이 대기(초). Voyage 무료 한도(분당 3요청)로 돌릴 때는 20 — 안 두면 일부가 키워드 검색으로 빠진다",
     )
     args = parser.parse_args()
+
+    if args.chat:
+        if args.url:
+            sys.exit("--chat은 로컬 파이프라인만 돈다 (--url과 함께 쓸 수 없음)")
+        sys.exit(_run_chat(args.case, args.out, args.delay))
 
     cases = json.loads(EVALSET.read_text(encoding="utf-8"))["cases"]
     if args.case:

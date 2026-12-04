@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, field_validator
 from starlette.datastructures import MutableHeaders
 
 from app import admin, auth, contrib, db, events, ledger, notice, pricing
-from app.agents.graph import graph
+from app.agents.graph import HISTORY_TURNS, graph
 from app.agents.schemas import overall_risk
 from app.config import (
     ADMIN_TOKEN,
@@ -419,7 +419,11 @@ async def chat(
     authorization: str | None = Header(default=None),
 ):
     query = hide_rrn(request.query.strip())  # 주민등록번호는 분류·검색·답변 어느 단계에도 보내지 않는다
-    history = [h.model_dump() for h in request.history[-3:]]
+    # 이력의 질문은 화면이 보낸 원문이다 — 띄어 쓴 주민번호도 질문과 똑같이 가린다(재작성이 사실관계를 옮겨 적는다)
+    history = [
+        {"question": hide_rrn(h.question), "answer": hide_rrn(h.answer)}
+        for h in request.history[-HISTORY_TURNS:]
+    ]
     visitor_id = request.visitor_id
     ip_hash = _client_ip_hash(http_request)
     is_admin = is_admin_request(authorization)

@@ -38,6 +38,10 @@ class RouteDecision(BaseModel):
         default=False,
         description="과거 감사 사례·판례·처분 이력을 '모아' 보여달라는 질문이면 true",
     )
+    small_talk: bool = Field(
+        default=False,
+        description="물음 없이 인사·감사·맞장구만 하는 말('고마워', '알겠어', '안녕')이면 true",
+    )
 
 
 class Citation(BaseModel):

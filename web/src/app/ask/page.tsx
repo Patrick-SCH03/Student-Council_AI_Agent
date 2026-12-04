@@ -160,7 +160,7 @@ export default function AskPage() {
     );
   };
 
-  /** 완료된 Q&A 쌍에서 후속 질문 컨텍스트를 구성 (최근 3개) */
+  /** 완료된 Q&A 쌍에서 후속 질문 컨텍스트를 구성 (최근 6개) */
   const buildHistory = (msgs: Message[]): HistoryItem[] => {
     const pairs: HistoryItem[] = [];
     for (let i = 0; i < msgs.length - 1; i++) {
@@ -179,7 +179,8 @@ export default function AskPage() {
         });
       }
     }
-    return pairs.slice(-3);
+    // 서버(graph.HISTORY_TURNS)와 같은 수 — 꼬리 질문이 길어져도 처음 주제를 놓치지 않게
+    return pairs.slice(-6);
   };
 
   const send = async (text: string) => {
