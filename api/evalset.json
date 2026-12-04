@@ -467,6 +467,42 @@
       "expect_route": "regulation",
       "expect_sources": ["총대의원회칙"],
       "expect_keywords": ["월 1회"]
+    },
+    {
+      "id": "notice-apl-budget-stop",
+      "query": "아태물류학부에서 감사로 예산집행정지 처분을 받은 곳이 있나요?",
+      "expect_route": "regulation",
+      "expect_sources": ["23-1_아태물류학부_정기감사결과_공고요약"],
+      "expect_keywords": ["예산집행정지"],
+      "forbid_names": true,
+      "expect_risk": ["낮음"]
+    },
+    {
+      "id": "notice-arts-24-1",
+      "query": "2024학년도 1학기 예술체육대학 정기감사 처분 결과를 알려주세요",
+      "expect_route": "regulation",
+      "expect_sources": ["24-1_예술체육대학_정기감사결과_공고요약"],
+      "expect_keywords": ["처분"],
+      "forbid_names": true,
+      "expect_risk": ["낮음"]
+    },
+    {
+      "id": "notice-eng-23-1",
+      "query": "2023학년도 1학기 공과대학 정기감사에서 어떤 처분이 나왔나요?",
+      "expect_route": "regulation",
+      "expect_sources": ["23-1_공과대학_정기감사결과_공고요약"],
+      "expect_keywords": ["처분"],
+      "forbid_names": true,
+      "expect_risk": ["낮음"]
+    },
+    {
+      "id": "notice-nursing-26-1",
+      "query": "간호대학 2026학년도 1학기 감사 처분 결과는 어떻게 되나요?",
+      "expect_route": "regulation",
+      "expect_sources": ["26-1_간호대학_정기감사결과_공고요약"],
+      "expect_keywords": ["처분"],
+      "forbid_names": true,
+      "expect_risk": ["낮음"]
     }
   ]
 }
