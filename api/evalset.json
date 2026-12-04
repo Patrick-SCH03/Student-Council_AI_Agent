@@ -418,6 +418,55 @@
       "expect_route": "regulation",
       "expect_sources": ["재정·회계 세칙"],
       "expect_keywords": ["증명"]
+    },
+    {
+      "id": "plaza-scholar-disclosure",
+      "query": "봉사장학금 받은 임원 명단은 언제까지 공개해야 하나요?",
+      "expect_route": "regulation",
+      "expect_sources": ["봉사장학금 수령자 공개 세칙"],
+      "expect_keywords": ["15일"]
+    },
+    {
+      "id": "plaza-college-acting",
+      "query": "단과대학 학생회장이 선출되지 않으면 권한대행은 어떻게 정하나요?",
+      "expect_route": "regulation",
+      "expect_sources": ["단과대학ㆍ전공 학생자치에 관한 세칙"],
+      "expect_keywords": ["과반수"]
+    },
+    {
+      "id": "plaza-acting-budget",
+      "query": "학생회장 직무대행도 예산을 집행할 수 있나요?",
+      "expect_route": "regulation",
+      "expect_sources": ["재정·회계 세칙"],
+      "expect_keywords": ["제30조"]
+    },
+    {
+      "id": "plaza-college-quorum",
+      "query": "단과대학 총회 성원은 몇 명이 출석해야 하나요?",
+      "expect_route": "regulation",
+      "expect_sources": ["총대의원회칙"],
+      "expect_keywords": ["재적"]
+    },
+    {
+      "id": "plaza-assembly-notice",
+      "query": "중앙총회 일정은 며칠 전에 공고해야 하나요?",
+      "expect_route": "regulation",
+      "expect_sources": ["총대의원회칙"],
+      "expect_keywords": ["7일"]
+    },
+    {
+      "id": "plaza-class-rep",
+      "query": "학년 과대표를 임명할 때 대의원회 동의가 필요한가요?",
+      "expect_route": "regulation",
+      "expect_sources": ["단과대학ㆍ전공 학생자치에 관한 세칙"],
+      "expect_keywords": ["동의"]
+    },
+    {
+      "id": "plaza-monthly-assets",
+      "query": "상임의원은 재정 정보를 얼마나 자주 공개해야 하나요?",
+      "expect_route": "regulation",
+      "expect_sources": ["총대의원회칙"],
+      "expect_keywords": ["월 1회"]
     }
   ]
 }

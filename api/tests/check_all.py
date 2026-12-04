@@ -3263,6 +3263,26 @@ def _():
     assert _expand_terms("통장 명의 변경은 언제까지 해야 하나요?", vocab) == set()
 
 
+@case("규정 용어 확장(인하광장 공고 말뭉치): 감특위·과대표·회장 사퇴·보궐·봉장·성원·자산 공개를 규정 용어로, '과대 계상'·'회장 선거'는 넓히지 않는다")
+def _():
+    from app.rag.store import _expand_terms
+
+    vocab = {"감사특별위원회", "감사특별위원회의", "급대표", "급대표의", "권한대행", "직무대행은", "궐위된", "보궐선거", "재선거를",
+             "봉사장학금", "임면", "사령공개", "의사정족수", "의결정족수", "총유재산의", "재정수지를", "과대"}
+    assert _expand_terms("감특위 청문회는 누가 열어요?", vocab) == {"감사특별위원회", "감사특별위원회의"}
+    assert _expand_terms("1학년 과대표는 누가 뽑나요?", vocab) == {"급대표", "급대표의"}
+    assert _expand_terms("학생회장이 사퇴하면 누가 대신하나요?", vocab) == {"권한대행", "직무대행은", "궐위된"}
+    assert _expand_terms("보궐 선거 일정은?", vocab) == {"보궐선거", "재선거를"}
+    assert _expand_terms("봉장 받은 사람 공개해야 하나요?", vocab) == {"봉사장학금"}
+    assert _expand_terms("총회 성원이 안 되면?", vocab) == {"의사정족수", "의결정족수"}
+    assert _expand_terms("매달 자산 공개는 누가 해요?", vocab) == {"총유재산의", "재정수지를"}
+    assert _expand_terms("임명장 공개 안 하면 처분받나요?", vocab) == {"임면", "사령공개"}
+    assert _expand_terms("예산을 과대 계상했어요", vocab) == set()
+    assert _expand_terms("학생회장 선거 일정은?", vocab) == set()
+    assert _expand_terms("학생회 구성원에게 회식비를 써도 되나요?", vocab) == set()  # Fable 리뷰
+    assert _expand_terms("찬성표와 반대표가 같으면 어떻게 되나요?", vocab) == set()
+
+
 @case("규정 메모 맥락: 계산 검사(합계·예비비) 결과도 '이미 나온 지적'으로 넘겨 같은 차이를 되풀이하지 않게 · 원문 조각은 금액 가운데서 자르지 않는다")
 def _():
     from app.agents import claude_agents

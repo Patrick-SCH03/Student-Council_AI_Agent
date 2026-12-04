@@ -7,7 +7,16 @@ import { Fragment, useEffect, useState } from "react";
 import { Area, Form, INPUT, Num, Output, Text, UsageScope } from "@/components/form/Fields";
 import { blocksText } from "@/lib/office/blocks";
 import { docName, excelBlob, fileName, word } from "@/lib/office/download";
-import { appointBlocks, changeBlocks, incidentBlocks, letterBlocks, paymentBlocks } from "@/lib/office/forms";
+import {
+  appointBlocks,
+  changeBlocks,
+  incidentBlocks,
+  letterBlocks,
+  meetingBlocks,
+  paymentBlocks,
+  pledgeBlocks,
+  scholarBlocks,
+} from "@/lib/office/forms";
 import RequireLogin from "@/components/auth/RequireLogin";
 import { useAuth } from "@/components/auth/AuthProvider";
 import PageHeader from "@/components/shell/PageHeader";
@@ -38,8 +47,19 @@ import {
   incidentText,
   letterChecks,
   localToday,
+  MEETING_LEVELS,
+  type MeetingInput,
+  type MeetingItem,
+  type MeetingLevel,
+  meetingChecks,
+  meetingHead,
   paymentChecks,
   paymentText,
+  type PledgeInput,
+  pledgeChecks,
+  type ScholarInput,
+  type ScholarRow,
+  scholarChecks,
 } from "@/lib/writer";
 
 function PaymentSheet({ p }: { p: PaymentInput }) {
@@ -388,6 +408,262 @@ function AppointForm({ org }: OrgProps) {
   );
 }
 
+function PledgeForm({ org }: OrgProps) {
+  const [p, setP] = useState<PledgeInput>({ org: "", role: "", name: "", dept: "", history: "", body: "", date: localToday() });
+  return (
+    <>
+      <Form title="결의서">
+        <Text label="기구 이름" value={p.org} placeholder={org || "가나다학과 학생회"} onChange={(o) => setP({ ...p, org: o })} />
+        <Text label="결의하는 직책" value={p.role} placeholder="기획국장 · 1학년 과대표 · 학생회장 권한대행" onChange={(role) => setP({ ...p, role })} />
+        <Text label="이름" value={p.name} placeholder="홍길동" onChange={(name) => setP({ ...p, name })} />
+        <Text label="학과" value={p.dept} placeholder="가나다학과" onChange={(dept) => setP({ ...p, dept })} />
+        <Area
+          label="약력 (한 줄에 하나)"
+          value={p.history}
+          placeholder={"2026-1 가나다학과 학생회 기획국원\n2025 가나다학과 1학년 과대표"}
+          onChange={(history) => setP({ ...p, history })}
+        />
+        <Area
+          label="결의 내용"
+          rows={5}
+          value={p.body}
+          placeholder="맡을 일과 각오를 몇 문장으로 적어요."
+          onChange={(body) => setP({ ...p, body })}
+        />
+        <label>
+          <span className="text-[12px] font-semibold text-slate-500">작성일</span>
+          <input type="date" value={p.date} onChange={(e) => setP({ ...p, date: e.target.value })} className={`mt-1 ${INPUT}`} />
+        </label>
+        <p className="self-end pb-2 text-[12px] text-slate-500">학번은 Word에서 손으로 채워요.</p>
+      </Form>
+      <Output
+        text={blocksText(pledgeBlocks(p, org))}
+        checks={pledgeChecks(p, org)}
+        file={word(docName("결의서", `${p.role} ${p.name}`, p.org || org), () => pledgeBlocks(p, org), p.date)}
+      />
+    </>
+  );
+}
+
+/** 표 수 칸 — 비우면 null (0명과 구분) */
+function Count({ label, value, onChange }: { label: string; value: number | null; onChange: (v: number | null) => void }) {
+  return (
+    <input
+      aria-label={label}
+      inputMode="numeric"
+      value={value ?? ""}
+      placeholder={label}
+      onChange={(e) => onChange(e.target.value.trim() ? Math.max(0, parseWon(e.target.value) ?? 0) : null)}
+      className={`${INPUT} text-right tabular-nums`}
+    />
+  );
+}
+
+function MeetingForm({ org }: OrgProps) {
+  const blank: MeetingItem = { title: "", rule: "normal", yes: null, no: null, abstain: null };
+  const [m, setM] = useState<MeetingInput>({
+    kind: "notice",
+    level: "college",
+    body: "",
+    name: "",
+    when: "",
+    place: "",
+    posted: localToday(),
+    seats: null,
+    present: null,
+    items: [blank],
+    head: "",
+  });
+  const setItem = (i: number, patch: Partial<MeetingItem>) => setM({ ...m, items: m.items.map((it, j) => (j === i ? { ...it, ...patch } : it)) });
+  const result = m.kind === "result";
+  return (
+    <>
+      <Form title="회의 공고">
+        <div className="flex gap-2 sm:col-span-2" role="radiogroup" aria-label="공고 종류">
+          {(
+            [
+              ["notice", "개회 공고"],
+              ["result", "결과 공고"],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              role="radio"
+              aria-checked={m.kind === k}
+              onClick={() => setM({ ...m, kind: k })}
+              className={`rounded-full px-3 py-1.5 text-[13px] font-semibold transition ${m.kind === k ? "bg-slate-950 text-white" : "bg-white text-slate-600 ring-1 ring-slate-200"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <label>
+          <span className="text-[12px] font-semibold text-slate-500">회의 종류 (정족수 기준)</span>
+          <select value={m.level} onChange={(e) => setM({ ...m, level: e.target.value as MeetingLevel })} className={`mt-1 ${INPUT}`}>
+            {MEETING_LEVELS.map((l) => (
+              <option key={l.id} value={l.id}>
+                {l.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <Text label="여는 기구" value={m.body} placeholder={org || "가나다대학 대의원회"} onChange={(body) => setM({ ...m, body })} />
+        <Text label="회의 이름" value={m.name} placeholder="2학기 3차 정기총회" onChange={(name) => setM({ ...m, name })} />
+        <label>
+          <span className="text-[12px] font-semibold text-slate-500">일시</span>
+          <input type="datetime-local" value={m.when} onChange={(e) => setM({ ...m, when: e.target.value })} className={`mt-1 ${INPUT}`} />
+        </label>
+        <Text label="장소" value={m.place} placeholder="하이테크관 ○○○호" onChange={(place) => setM({ ...m, place })} />
+        <label>
+          <span className="text-[12px] font-semibold text-slate-500">공고일</span>
+          <input type="date" value={m.posted} onChange={(e) => setM({ ...m, posted: e.target.value })} className={`mt-1 ${INPUT}`} />
+        </label>
+        {result && (
+          <div>
+            <span className="text-[12px] font-semibold text-slate-500">재적 · 출석</span>
+            <div className="mt-1 grid grid-cols-2 gap-2">
+              <Count label="재적" value={m.seats} onChange={(seats) => setM({ ...m, seats })} />
+              <Count label="출석" value={m.present} onChange={(present) => setM({ ...m, present })} />
+            </div>
+          </div>
+        )}
+        <div className="sm:col-span-2">
+          <span className="text-[12px] font-semibold text-slate-500">안건{result && " · 표결 (찬성·반대·기권)"}</span>
+          {m.items.map((it, i) => (
+            <div key={i} className={`mt-2 grid gap-2 ${result ? "grid-cols-3 sm:grid-cols-[1fr_9rem_4.5rem_4.5rem_4.5rem]" : "grid-cols-1 sm:grid-cols-[1fr_9rem]"}`}>
+              <input
+                aria-label="안건"
+                value={it.title}
+                placeholder="2학기 사업계획서 및 예산안 인준의 건"
+                onChange={(e) => setItem(i, { title: e.target.value })}
+                className={`${result ? "col-span-3 sm:col-span-1" : ""} ${INPUT}`}
+              />
+              <select
+                aria-label="의결 기준"
+                value={it.rule}
+                onChange={(e) => setItem(i, { rule: e.target.value as MeetingItem["rule"] })}
+                className={`${result ? "col-span-3 sm:col-span-1" : ""} ${INPUT}`}
+              >
+                <option value="normal">출석 과반 찬성</option>
+                <option value="absolute">재적 과반 찬성</option>
+              </select>
+              {result && (
+                <>
+                  <Count label="찬성" value={it.yes} onChange={(yes) => setItem(i, { yes })} />
+                  <Count label="반대" value={it.no} onChange={(no) => setItem(i, { no })} />
+                  <Count label="기권" value={it.abstain} onChange={(abstain) => setItem(i, { abstain })} />
+                </>
+              )}
+            </div>
+          ))}
+          <button type="button" onClick={() => setM({ ...m, items: [...m.items, blank] })} className={`mt-2 ${BTN_SM} ${BTN_GHOST}`}>
+            + 안건 추가
+          </button>
+          <p className="mt-2 text-[12px] text-slate-500">권한대행 결정·부총학생회장 인준처럼 재적 과반수의 찬성이 필요한 안건은 &lsquo;재적 과반 찬성&rsquo;을 골라요.</p>
+        </div>
+        <Text label="공고하는 사람" value={m.head} placeholder={meetingHead(m, org)} wide onChange={(head) => setM({ ...m, head })} />
+      </Form>
+      <Output
+        text={blocksText(meetingBlocks(m, org))}
+        checks={meetingChecks(m)}
+        file={word(docName(result ? "결과 공고" : "개회 공고", m.name, m.body || org), () => meetingBlocks(m, org), m.posted)}
+      />
+    </>
+  );
+}
+
+/** 등록금 대비 비율 칸 — 소수('12.5')를 치는 도중에도 점이 사라지지 않게 친 글을 따로 들고 있는다 */
+function Percent({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+  const [text, setText] = useState(value ? String(value) : "");
+  return (
+    <input
+      aria-label="지급 비율"
+      inputMode="decimal"
+      value={text}
+      placeholder="비율 %"
+      onChange={(e) => {
+        const t = e.target.value.replace(/[^\d.]/g, "");
+        setText(t);
+        onChange(Number.parseFloat(t) || 0);
+      }}
+      className={`${INPUT} text-right tabular-nums`}
+    />
+  );
+}
+
+function ScholarForm({ org }: OrgProps) {
+  const blank: ScholarRow = { name: "", dept: "", year: "", role: "", amount: 0, agree: true };
+  const [s, setS] = useState<ScholarInput>({ org: "", term: "", paid: "", posted: localToday(), unit: "원", rows: [blank], head: "" });
+  const setRow = (i: number, patch: Partial<ScholarRow>) => setS({ ...s, rows: s.rows.map((r, j) => (j === i ? { ...r, ...patch } : r)) });
+  return (
+    <>
+      <Form title="봉사장학금 수령자 명단 공개">
+        <Text label="기구 이름" value={s.org} placeholder={org || "가나다학과 학생회"} onChange={(o) => setS({ ...s, org: o })} />
+        <Text label="학기" value={s.term} placeholder="2026학년도 2학기" onChange={(term) => setS({ ...s, term })} />
+        <label>
+          <span className="text-[12px] font-semibold text-slate-500">장학금 지급일</span>
+          <input type="date" value={s.paid} onChange={(e) => setS({ ...s, paid: e.target.value })} className={`mt-1 ${INPUT}`} />
+        </label>
+        <label>
+          <span className="text-[12px] font-semibold text-slate-500">공개일</span>
+          <input type="date" value={s.posted} onChange={(e) => setS({ ...s, posted: e.target.value })} className={`mt-1 ${INPUT}`} />
+        </label>
+        <label>
+          <span className="text-[12px] font-semibold text-slate-500">수령액 표기 (한 명단에서 섞지 않아요)</span>
+          <select value={s.unit} onChange={(e) => setS({ ...s, unit: e.target.value as ScholarInput["unit"] })} className={`mt-1 ${INPUT}`}>
+            <option value="원">금액 (원)</option>
+            <option value="%">등록금 대비 비율 (%)</option>
+          </select>
+        </label>
+        <div className="sm:col-span-2">
+          <span className="text-[12px] font-semibold text-slate-500">수령자 — 이름은 공고문에서 한 글자를 *로 가려요</span>
+          {s.rows.map((r, i) => (
+            <div key={i} className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-[1fr_1.2fr_5rem_1.2fr_7rem_auto]">
+              <input aria-label="이름" value={r.name} placeholder="이름" onChange={(e) => setRow(i, { name: e.target.value })} className={INPUT} />
+              <input aria-label="학과" value={r.dept} placeholder="학과" onChange={(e) => setRow(i, { dept: e.target.value })} className={INPUT} />
+              <input
+                aria-label="입학연도"
+                value={r.year}
+                placeholder="입학연도"
+                inputMode="numeric"
+                onChange={(e) => setRow(i, { year: e.target.value })}
+                className={INPUT}
+              />
+              <input aria-label="직책" value={r.role} placeholder="직책" onChange={(e) => setRow(i, { role: e.target.value })} className={INPUT} />
+              {s.unit === "%" ? (
+                <Percent value={r.amount} onChange={(amount) => setRow(i, { amount })} />
+              ) : (
+                <input
+                  aria-label="수령액"
+                  inputMode="numeric"
+                  value={r.amount ? r.amount.toLocaleString("ko-KR") : ""}
+                  placeholder="수령액"
+                  onChange={(e) => setRow(i, { amount: Math.max(0, parseWon(e.target.value) ?? 0) })}
+                  className={`${INPUT} text-right tabular-nums`}
+                />
+              )}
+              <label className="flex items-center gap-1.5 text-[13px] text-slate-600">
+                <input type="checkbox" checked={r.agree} onChange={(e) => setRow(i, { agree: e.target.checked })} />
+                공개 동의
+              </label>
+            </div>
+          ))}
+          <button type="button" onClick={() => setS({ ...s, rows: [...s.rows, blank] })} className={`mt-2 ${BTN_SM} ${BTN_GHOST}`}>
+            + 사람 추가
+          </button>
+        </div>
+        <Text label="공개하는 사람" value={s.head} placeholder={headOf(s.org || org) || "가나다학과 학생회장"} wide onChange={(head) => setS({ ...s, head })} />
+      </Form>
+      <Output
+        text={blocksText(scholarBlocks(s, org))}
+        checks={scholarChecks(s)}
+        file={word(docName("봉사장학금 수령자 명단", s.term, s.org || org), () => scholarBlocks(s, org), s.posted)}
+      />
+    </>
+  );
+}
+
 function SettleSheet({ summary }: { summary: ProjectSummary[] }) {
   const cell = "border border-slate-300 px-2 py-1.5 print:border-black";
   return (
@@ -490,6 +766,9 @@ const FORMS: Record<WriteFormId, (props: OrgProps) => React.ReactNode> = {
   change: ChangeForm,
   letter: LetterForm,
   appoint: AppointForm,
+  pledge: PledgeForm,
+  meeting: MeetingForm,
+  scholar: ScholarForm,
   settle: SettleForm,
   minutes: MinutesForm,
 };

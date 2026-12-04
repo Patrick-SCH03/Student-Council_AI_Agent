@@ -7,6 +7,9 @@ export const WRITE_FORMS = [
   { id: "change", label: "예산 변경 사유서", file: "Word" },
   { id: "letter", label: "공문", file: "Word" },
   { id: "appoint", label: "사령 공고", file: "Word" },
+  { id: "pledge", label: "결의서", file: "Word" },
+  { id: "meeting", label: "회의 공고", file: "Word" },
+  { id: "scholar", label: "봉사장학금 공개", file: "Word" },
   { id: "settle", label: "정산표", file: "엑셀" },
   { id: "minutes", label: "회의록 정리", file: "Word" },
 ] as const;
