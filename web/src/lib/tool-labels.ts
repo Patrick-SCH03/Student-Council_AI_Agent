@@ -47,6 +47,9 @@ const ACTIONS: Record<string, string> = {
   "review-save": "작업함 저장",
   "write-minutes-save": "회의록 작업함 저장",
   "write-letter-number": "공문 번호 대장 기록",
+  // v3.9.1에서 뺀 서식 — 옛 기록이 남아 있는 동안 이름만
+  "write-meeting": "회의 공고 Word 받기 (뺀 서식)",
+  "write-meeting-copy": "회의 공고 글 복사 (뺀 서식)",
   "audit-zip": "제출용 zip 만들기",
   "audit-bulk": "정리한 zip 한 번에 넣기",
   "audit-check": "자료 점검",
