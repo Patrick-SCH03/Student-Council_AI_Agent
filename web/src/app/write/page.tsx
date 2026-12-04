@@ -485,7 +485,12 @@ function ScholarForm({ org }: OrgProps) {
         </label>
         <label>
           <span className="text-[12px] font-semibold text-slate-500">수령액 표기 (한 명단에서 섞지 않아요)</span>
-          <select value={s.unit} onChange={(e) => setS({ ...s, unit: e.target.value as ScholarInput["unit"] })} className={`mt-1 ${INPUT}`}>
+          {/* 단위를 바꾸면 적어 둔 수령액은 다른 단위의 숫자라(300,000원 → 300000%) 비운다 */}
+          <select
+            value={s.unit}
+            onChange={(e) => setS({ ...s, unit: e.target.value as ScholarInput["unit"], rows: s.rows.map((r) => ({ ...r, amount: 0 })) })}
+            className={`mt-1 ${INPUT}`}
+          >
             <option value="원">금액 (원)</option>
             <option value="%">등록금 대비 비율 (%)</option>
           </select>
