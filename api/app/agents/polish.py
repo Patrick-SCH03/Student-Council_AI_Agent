@@ -85,6 +85,50 @@ def polish(markdown: str) -> str:
     return "\n".join(out)
 
 
+class StreamPolisher:
+    """스트리밍 토큰용: 명령형 '~십시오'만 바로 고친다. 끝나면 화면이 polish한 final_markdown으로 바꿔 끼운다.
+
+    privacy.StreamMasker는 대개 공백까지 끊어 내보내지만 실명 앞부분·긴 토막에서는 낱말 가운데서도 끊는다 — 조각 끝의
+    '십'·'십시'·'십시오'는 다음 글자를 볼 때까지 붙든다. 여러 낱말에 걸친 바꿔 쓰기(감사 분석 등)와 문장 지우기는 조각
+    경계에서 틀릴 수 있어 하지 않는다. 「」 인용은 조각을 넘어 열려 있을 수 있어 열린 수를 들고 다니되, polish()처럼
+    줄 단위로 본다(닫히지 않은 「가 답 끝까지 고치기를 끄지 않게).
+    """
+
+    _TAIL = re.compile(r"[가-힣]?십(?:시오?)?$")  # 앞 글자도 함께 — _IMPERATIVE가 앞 글자가 한글인지 본다
+
+    def __init__(self) -> None:
+        self._open = 0  # 이 줄에서 아직 닫히지 않은 「
+        self._tail = ""
+
+    def _fix(self, text: str) -> str:
+        out: list[str] = []
+        for piece in re.split(r"([「」\n])", text):
+            if piece == "\n":
+                self._open = 0
+            elif piece == "「":
+                self._open += 1
+            elif piece == "」":
+                self._open = max(0, self._open - 1)
+            elif not self._open:
+                parts = _QUOTED.split(piece)
+                parts[::2] = [_IMPERATIVE.sub("시기 바랍니다", p) for p in parts[::2]]
+                piece = "".join(parts)
+            out.append(piece)
+        return "".join(out)
+
+    def feed(self, text: str) -> str:
+        text = self._tail + (text or "")
+        held = self._TAIL.search(text)
+        cut = held.start() if held else len(text)
+        self._tail = text[cut:]
+        return self._fix(text[:cut]) if cut else ""
+
+    def flush(self) -> str:
+        """남은 꼬리 — 답이 여기서 끝나므로 '십시오'로 끝나면 고친다."""
+        tail, self._tail = self._tail, ""
+        return self._fix(tail) if tail else ""
+
+
 def polish_text(text: str) -> str:
     """검토·감사 카드의 한 덩어리 글(reasoning·recommendation). 문장을 지우지는 않고 바꿔 쓰기만 한다."""
     return "\n".join(_fix_line(line) for line in text.split("\n")) if text else text

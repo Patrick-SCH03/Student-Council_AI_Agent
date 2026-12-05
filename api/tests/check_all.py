@@ -1264,6 +1264,12 @@ def _():
     }
     for text, expected in probes.items():
         assert expected in " ".join(_style_issues(text)), f"{expected} 놓침: {text!r}"
+    # 학교 부서 안내는 잡고, 학생회 안의 기구(단과대학 대의원회·학과 학생회) 안내는 허용한다
+    for bad in ("학교 담당 부서에 확인하시기 바랍니다.", "학교 학생회비 담당 부서에 확인하시기 바랍니다.",
+                "학교 등록금심의위원회에 문의하시기 바랍니다."):
+        assert "금지 안내" in " ".join(_style_issues(f"### 결론\n안 됩니다.\n1. {bad}")), bad
+    for ok in ("단과대학 대의원회에 확인하시기 바랍니다.", "공과대학 학생회에 문의하시기 바랍니다."):
+        assert _style_issues(f"### 결론\n안 됩니다.\n1. {ok}") == [], ok
 
 
 # ---------------------------------------------------------------- v3 로그인 (Google ID 토큰 + 세션 쿠키)
@@ -5067,6 +5073,30 @@ def _():
     with patch.object(gr, "MOCK_MODE", False), patch.object(ca, "coordinate", leaky):
         final = _run(gr.coordinator_node({"query": "q", "standalone_query": "q"}))["final_markdown"]
     assert final == "### 결론\n가능합니다.\n\n### 해야 할 일\n1. 서류를 내시기 바랍니다.", final
+
+
+@case("스트림 문체: 마스킹을 거친 토큰 조각의 명령형만 고치고, 조각을 넘어 열린 「」 인용 안은 그대로 둔다")
+def _():
+    from app.agents.polish import StreamPolisher
+    from app.privacy import StreamMasker
+
+    tokens = ["### 결론\n제출", "하십", "시오. 「가 세칙」 제1조 「서류를 ", "제출하십", "시오」 다음으로 ", "확인하", "십시오"]
+    masker, polisher = StreamMasker(), StreamPolisher()
+    out = "".join(polisher.feed(masker.feed(t)) for t in tokens) + polisher.feed(masker.flush()) + polisher.flush()
+    assert out == "### 결론\n제출하시기 바랍니다. 「가 세칙」 제1조 「서류를 제출하십시오」 다음으로 확인하시기 바랍니다", out
+    assert StreamPolisher().feed("\"내십시오\" 라고 합니다. ") == "\"내십시오\" 라고 합니다. "
+    assert StreamPolisher().feed("") == ""
+
+    def run(pieces: list[str]) -> str:
+        p = StreamPolisher()
+        return "".join(p.feed(x) for x in pieces) + p.flush()
+
+    # 낱말 가운데서 끊긴 조각(실명 앞부분 보류 등): 다음 글자를 볼 때까지 붙든다 (리뷰 12-05)
+    assert run(["1. 제출하십시", "오\n2. 확인하십시오\n"]) == "1. 제출하시기 바랍니다\n2. 확인하시기 바랍니다\n"
+    assert run(["…내십시오", "라고 적힌 서류"]) == "…내십시오라고 적힌 서류"  # 최종 polish와 같게
+    # 닫히지 않은 「는 그 줄에서만 — 다음 줄은 고친다
+    assert run(["「가 세칙 제1조에 따라 제출하십시오. \n", "1. 확인하십시오."]) == \
+        "「가 세칙 제1조에 따라 제출하십시오. \n1. 확인하시기 바랍니다."
 
 
 @case("기록 조회의 최종 위험도는 규정 검토 판정만 쓴다 (감사 쪽이 기록 속 처분 수위를 옮겨 적어도)")

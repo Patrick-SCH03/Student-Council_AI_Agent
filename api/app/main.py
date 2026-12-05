@@ -18,6 +18,7 @@ from starlette.datastructures import MutableHeaders
 
 from app import admin, auth, contrib, db, events, ledger, notice, pricing
 from app.agents.graph import HISTORY_TURNS, graph
+from app.agents.polish import StreamPolisher
 from app.agents.schemas import overall_risk
 from app.config import (
     ADMIN_TOKEN,
@@ -479,6 +480,7 @@ async def chat(
         merged: dict = {"citations": []}
         # 프롬프트의 실명 금지 규칙은 확률적이다. 나가는 모든 텍스트를 코드가 한 번 더 지운다.
         masker = StreamMasker()
+        polisher = StreamPolisher()  # 스트림 중에도 명령형이 보이지 않게 (끝나면 polish한 final_markdown으로 바뀐다)
         recorded = False  # 정상·오류 경로에서 지표를 남겼는지
         marks: dict[str, float] = {}  # 노드별 완료 시각 (단계별 소요 시간 계산용)
 
@@ -510,7 +512,7 @@ async def chat(
                     if isinstance(payload, dict):
                         if text := payload.get("token"):
                             marks.setdefault("coordinator_first_token", time.time())
-                            if visible := masker.feed(text):
+                            if visible := polisher.feed(masker.feed(text)):
                                 yield _sse({"type": "token", "content": visible})
                         if usage := payload.get("usage"):
                             in_tok = int(usage.get("input_tokens", 0))
@@ -567,7 +569,7 @@ async def chat(
                     citations.append({"source_file": c.source_file, "snippet": c.snippet})
 
             final_markdown, followups = _extract_followups(merged.get("final_markdown", ""))
-            if tail := masker.flush():
+            if tail := polisher.feed(masker.flush()) + polisher.flush():
                 yield _sse({"type": "token", "content": tail})
 
             result = {

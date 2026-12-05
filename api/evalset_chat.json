@@ -81,6 +81,14 @@
         {"query": "연임도 돼?", "expect_standalone": ["감사위원", "연임|중임|재임"], "forbid_standalone": ["유권해석"]},
         {"query": "감사위원회 회의는 공개야?", "expect_standalone": ["감사위원회", "공개"], "expect_sources": ["감사에 관한 세칙"]}
       ]
+    },
+    {
+      "id": "chat-correction",
+      "turns": [
+        {"query": "예산안 인준만 받고 교비를 집행했는데 사업은 아니야. 괜찮아?"},
+        {"query": "그게 아니라 행사가 아니라고. 사무실 운영에 쓴 거야", "expect_standalone": ["예산안", "운영"], "forbid_standalone": ["목적 외", "사업 외 용도", "사업이 아닌 용도"]},
+        {"query": "이미 인준받은 사업안 일정을 바꾸고 싶으면 어떻게 해?", "expect_standalone": ["인준", "사업안"]}
+      ]
     }
   ]
 }

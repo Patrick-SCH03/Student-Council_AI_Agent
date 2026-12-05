@@ -44,8 +44,9 @@ _POLITE_INFORMAL = re.compile(r"(?:세요|어요|아요|해요|돼요|예요|에
 # 결론 안에 규정 문장을 마침표까지 그대로 인용하면 오탐이 날 수 있다.
 _PLAIN_ENDING = re.compile(r"(?<!니)다(?:[.:]|\*\*\.?|$)", re.M)
 # 운영 원칙상 쓰지 않는 안내 (prompts.STYLE_RULE, 2026-11-28 파일럿): 학교 부서 확인 안내, 사비 처리 권유
+# '단과대학 대의원회에 확인'·'공과대학 학생회에 문의'처럼 학생회 안의 기구는 허용되는 안내다.
 _FORBIDDEN_ADVICE = re.compile(
-    r"(?:학교|대학|본부)[^.\n]{0,12}(?:부서|행정실|측)?에\s*(?:확인|문의)"
+    r"(?:학교|대학|본부)[^.\n]{0,12}(?<!학생회)(?<!대의원회)(?<!(?<!등록금심의)위원회)에\s*(?:확인|문의)"
     r"|(?<![가-힣])(?:사비|자비)로\s*(?:처리|부담|충당|결제|지출)(?:하[시면고는]|할\s*수|해)"
     r"|개인\s*(?:돈|비용|카드)으로\s*먼저\s*(?:내|결제|지출)"
 )
@@ -86,8 +87,8 @@ def _check(case: dict, result: dict) -> list[str]:
         if not any(w in sources for w in wanted):
             failures.append(f"근거 문서 미검색 (기대 {wanted[0]} 등)")
 
-    for kw in case.get("expect_keywords", []):
-        if kw not in answer:
+    for kw in case.get("expect_keywords", []):  # 'A|B'는 둘 중 하나 (대화 평가의 expect_standalone과 같은 꼴)
+        if not any(alt in answer for alt in kw.split("|")):
             failures.append(f"키워드 '{kw}' 누락")
 
     if result.get("route") == "regulation":
@@ -187,31 +188,39 @@ def _run_retrieval(cases: list[dict]) -> int:
         return 1
 
     print(f"검색 평가 {len(scored)}건 (LLM 미호출)\n")
-    hits, top3, unique_counts, ranks = 0, 0, [], []
+    hits, top3, unique_counts, ranks, joint_ranks = 0, 0, [], [], []
+    by_kind: dict[str, list[float]] = {"규정": [], "감사": []}  # 유형별 역순위 (미검색은 0)
     misses: list[str] = []
 
+    def first(sources: list[str], wanted: list[str]) -> int | None:
+        return next((r for r, s in enumerate(sources, 1) if any(w in s for w in wanted)), None)
+
     for i, case in enumerate(scored, 1):
-        query = case["query"]
-        # 실제 파이프라인과 같은 조합으로 검색한다
-        found = store.search(query, K_REGULATION, "regulation") + store.expand_neighbors(
+        query, wanted = case["query"], case["expect_sources"]
+        # 실제 파이프라인과 같은 조합으로 검색한다 — 규정은 규정 검토로, 감사 기록은 감사 분석으로 따로 들어간다
+        regs = [h["source_file"] for h in store.search(query, K_REGULATION, "regulation")]
+        audits = [h["source_file"] for h in store.expand_neighbors(
             store.search(f"{query} 감사 처분 사례", K_AUDIT, "audit"), 1, NEIGHBOR_TOP_N
-        )
-        sources = [h["source_file"] for h in found]
-        # 적중률은 후보를 넉넉히 보면 쉽게 100%가 되어 변화를 감지하지 못한다.
-        # 기대 문서가 몇 번째로 나오는지를 함께 본다.
-        rank = next(
-            (r for r, s in enumerate(sources, 1) if any(w in s for w in case["expect_sources"])),
-            None,
-        )
-        unique_counts.append(len(set(sources)))
+        )]
+        # 적중률은 후보를 넉넉히 보면 쉽게 100%가 되어 변화를 감지하지 못한다. 기대 문서가 몇 번째로 나오는지를 본다.
+        # 순위는 그 문서가 들어가는 목록 안에서 센다 — 규정 6개 뒤에 이어 세면 감사 문서는 늘 7위 아래로 보였다(12-05).
+        reg_rank, audit_rank = first(regs, wanted), first(audits, wanted)
+        # 둘 다 나오면 더 위에 있는 쪽
+        rank, kind = (reg_rank, "규정") if reg_rank and (not audit_rank or reg_rank <= audit_rank) else (audit_rank, "감사")
+        if not reg_rank and not audit_rank:
+            kind = "감사" if any(store.classify_doc(w) == "audit" for w in wanted) else "규정"
+        joint = reg_rank or (audit_rank and audit_rank + len(regs))  # 예전 방식(이어 센 순위) — 기준선 비교용
+        unique_counts.append(len(set(regs + audits)))
+        by_kind[kind].append(1 / rank if rank else 0.0)
         if rank:
             hits += 1
             ranks.append(rank)
+            joint_ranks.append(joint)
             top3 += rank <= 3
         else:
-            misses.append(f"{case['id']}: 기대 {case['expect_sources'][0]}")
-        label = f"{rank}위" if rank else "미검색"
-        print(f"[{i:2d}/{len(scored)}] {'HIT ' if rank else 'MISS'} {case['id']:<26} {label:>6}")
+            misses.append(f"{case['id']}: 기대 {wanted[0]}")
+        label = f"{kind} {rank}위" if rank else "미검색"
+        print(f"[{i:2d}/{len(scored)}] {'HIT ' if rank else 'MISS'} {case['id']:<26} {label:>8}")
 
     n = len(scored)
     # MRR: 기대 문서가 상위에 올수록 1에 가깝다. 상한이 없어 포화되지 않는다.
@@ -220,6 +229,11 @@ def _run_retrieval(cases: list[dict]) -> int:
     print(f"적중률   {hits}/{n} ({hits / n * 100:.0f}%)")
     print(f"상위 3위 {top3}/{n} ({top3 / n * 100:.0f}%)")
     print(f"MRR      {mrr:.3f}   (기대 문서 평균 순위 {sum(ranks) / len(ranks):.2f}위)" if ranks else "")
+    for kind, rr in by_kind.items():
+        if rr:
+            print(f"  {kind} {len(rr)}건 MRR {sum(rr) / len(rr):.3f}")
+    if joint_ranks:
+        print(f"  (예전 방식 — 규정 뒤에 이어 센 순위 — MRR {sum(1 / r for r in joint_ranks) / n:.3f})")
     print(f"평균 근거 문서 {sum(unique_counts) / n:.2f}종")
     if misses:
         print("\n미검색:")
