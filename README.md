@@ -50,18 +50,18 @@ flowchart LR
     LQ[법령 질문]
   end
   subgraph 근거
-    IDX[(규정 · 감사보고서<br/>색인 · 인용 그래프)]
+    IDX[(규정 · 감사보고서<br/>색인<br/>인용 그래프)]
     LAW[법제처 법령 MCP]
   end
   subgraph 처리
-    RAG[멀티에이전트 RAG<br/>분류 · 하이브리드 검색<br/>검토 ‖ 감사 → 종합]
-    TOOL[문서 점검<br/>격리 읽기 · 모델 추출<br/>코드 계산 검사]
-    ASK[Claude MCP 커넥터<br/>조문 검색<br/>인용 조문 대조]
+    RAG[멀티에이전트<br/>하이브리드 검색<br/>검토 ‖ 감사<br/>→ 종합]
+    TOOL[문서 점검<br/>격리 읽기<br/>모델 추출<br/>코드 계산 검사]
+    ASK[Claude MCP<br/>커넥터<br/>조문 검색 · 대조]
   end
   subgraph 결과
-    ANS[답변<br/>결론 · 근거 · 할 일]
+    ANS[답변<br/>결론 · 근거<br/>해야 할 일]
     CHK[점검 결과<br/>고치는 방법]
-    FILE[Word · 엑셀<br/>브라우저에서 생성]
+    FILE[Word · 엑셀<br/>브라우저에서<br/>생성]
   end
   Q --> RAG --> ANS
   DOC --> TOOL --> CHK & FILE
