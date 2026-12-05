@@ -2373,12 +2373,12 @@ def _():
     assert client.put("/api/settings/notice", json={"text": "x", "href": "//evil.example"}, headers=AUTH).status_code == 422
     assert client.put("/api/settings/notice", json={"text": "   "}, headers=AUTH).status_code == 422
 
-    r = client.put("/api/settings/notice", json={"text": " 12월 5일부터  개인정보처리방침이 바뀌어요 ", "href": "/privacy", "until": "2026-12-05"}, headers=AUTH)
+    r = client.put("/api/settings/notice", json={"text": " 12월 5일부터  개인정보처리방침이 바뀌어요 ", "href": "/privacy", "until": "2099-12-05"}, headers=AUTH)
     assert r.status_code == 200, r.text
     first = r.json()["notice"]
     assert first["text"] == "12월 5일부터 개인정보처리방침이 바뀌어요" and first["href"] == "/privacy"
     assert client.get("/api/notice").json()["notice"]["id"] == first["id"]
-    assert notice.current(date(2026, 12, 5)) and notice.current(date(2026, 12, 6)) is None
+    assert notice.current(date(2099, 12, 5)) and notice.current(date(2099, 12, 6)) is None  # 먼 날짜 — 실제 오늘에 따라 깨지지 않게
 
     again = client.put("/api/settings/notice", json={"text": "고친 공지"}, headers=AUTH).json()["notice"]
     assert again["id"] != first["id"] and again["until"] is None  # 다시 올리면 닫았던 사람에게도 다시 보인다
