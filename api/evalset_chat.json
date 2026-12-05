@@ -87,7 +87,15 @@
       "turns": [
         {"query": "예산안 인준만 받고 교비를 집행했는데 사업은 아니야. 괜찮아?"},
         {"query": "그게 아니라 행사가 아니라고. 사무실 운영에 쓴 거야", "expect_standalone": ["예산안", "운영"], "forbid_standalone": ["목적 외", "사업 외 용도", "사업이 아닌 용도"]},
-        {"query": "이미 인준받은 사업안 일정을 바꾸고 싶으면 어떻게 해?", "expect_standalone": ["인준", "사업안"]}
+        {"query": "이미 인준받은 사업안 일정을 바꾸고 싶으면 어떻게 해?", "expect_standalone": ["인준", "사업안"], "forbid_keywords": ["수정안을 제출하시기"]}
+      ]
+    },
+    {
+      "id": "chat-correction-snack",
+      "turns": [
+        {"query": "학과 회의 끝나고 학생회비로 회식비 8만원을 썼는데 괜찮아?"},
+        {"query": "회식이 아니라 회의하면서 먹은 다과야", "expect_standalone": ["다과"], "forbid_standalone": ["회식"]},
+        {"query": "영수증이 간이영수증 하나뿐인데 그래도 돼?", "expect_standalone": ["간이영수증"], "forbid_standalone": ["회식"], "expect_keywords": ["5만"]}
       ]
     }
   ]
