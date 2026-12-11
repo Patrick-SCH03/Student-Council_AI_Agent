@@ -228,7 +228,7 @@ class HistoryItem(BaseModel):
 
 class ChatRequest(BaseModel):
     query: str = Field(min_length=1, max_length=MAX_QUERY_LENGTH)
-    # 후속 질문 맥락 유지용 이전 대화 (최근 것부터 최대 3개 사용)
+    # 후속 질문 맥락 유지용 이전 대화 (그래프가 최근 HISTORY_TURNS턴만 쓴다)
     history: list[HistoryItem] = Field(default_factory=list, max_length=10)
     # 사용자별 일일 한도 계산용 익명 식별자 (브라우저 localStorage)
     visitor_id: str | None = Field(default=None, max_length=64)

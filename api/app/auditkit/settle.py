@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from app.auditkit.form import SOURCES
 from app.auditkit.grid import amount, clean, josa, squash
 from app.review.models import Finding
+from app.review.numbers import won
 
 BASIS = "정기감사 메뉴얼 3)·6)"
 # 앞뒤에 숫자·하이픈이 붙지 않은 것만 — 엑셀이 '2-1'을 날짜(2026-02-01)로 바꾼 값에서 '026-02'를 뽑지 않게 (리뷰 M6)
@@ -263,10 +264,6 @@ def _at(t: Txn) -> str:
 
 def _f(code: str, level: str, title: str, detail: str = "", where: str = "") -> Finding:
     return Finding(code=code, level=level, title=title, detail=detail, basis=BASIS, where=where[:200])
-
-
-def won(v: int | None) -> str:
-    return "—" if v is None else f"{v:,}원"
 
 
 def check_settlement(s: Settlement) -> list[Finding]:

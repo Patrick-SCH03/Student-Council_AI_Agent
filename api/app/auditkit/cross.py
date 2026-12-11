@@ -12,7 +12,8 @@ from pydantic import BaseModel, Field
 from app.auditkit.cardlog import CardLog
 from app.auditkit.form import AuditForm
 from app.auditkit.grid import josa, squash
-from app.auditkit.settle import Settlement, won
+from app.auditkit.settle import Settlement
+from app.review.numbers import won
 from app.review.models import Finding
 
 BASIS = "정기감사 메뉴얼 3)·4)·6)"

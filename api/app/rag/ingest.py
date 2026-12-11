@@ -1,6 +1,6 @@
 """PDF 인제스천: 텍스트 추출 → 청킹 → 임베딩 → 벡터 스토어 저장.
 
-질의 경로와 분리된 관리자 전용 파이프라인으로, 문서 업로드 시점에 색인한다.
+질의 경로와 분리된 색인 파이프라인으로, 로컬 CLI(ingest_folder.py)가 부른다 — 운영에는 만든 색인을 옮긴다.
 텍스트 레이어가 없는 스캔본 PDF와 표가 핵심인 감사보고서는 Claude에 PDF를 넣어 추출한다.
 """
 
@@ -16,6 +16,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pypdf import PdfReader
 
 from app.config import MOCK_MODE, OCR_CACHE_DIR
+from app.privacy import brief
 from app.rag import store
 
 # 스캔본 PDF 판별 기준
@@ -237,7 +238,7 @@ def _with_table_structure(file_bytes: bytes, fallback: str) -> str:
     try:
         text = clean_text(_extract_with_llm(file_bytes))
     except Exception as e:  # noqa: BLE001 - 추출 실패가 색인 전체를 막지 않도록
-        print(f"  표 구조 추출 실패, pypdf 결과 사용: {type(e).__name__}: {e}")
+        print(f"  표 구조 추출 실패, pypdf 결과 사용: {brief(e)}")
         return fallback
 
     if len(text) < len(fallback) * MULTIMODAL_MIN_RATIO:

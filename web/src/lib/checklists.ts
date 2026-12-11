@@ -7,7 +7,7 @@ export type Basis = { law: string; article: string; url: string };
 export type CheckItem = { id: string; question: string; guide: string; basis?: Basis[] };
 export type Checklist = { id: string; title: string; when: string; items: CheckItem[]; checkedAt: string };
 
-const law = (name: string, article: string, jo: string): Basis => ({
+export const law = (name: string, article: string, jo: string): Basis => ({
   law: name,
   article,
   url: `https://www.law.go.kr/법령/${encodeURIComponent(name)}/${jo}`,

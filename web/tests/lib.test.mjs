@@ -1014,3 +1014,142 @@ test("문서 검토 파일 고르기: 못 읽는 파일은 이유를 알리고, 
   assert.equal(fileSize(500), "1KB");
   assert.equal(fileSize(1536 * 1024), "1.5MB");
 });
+
+import { applyMoves, photosToRead, planMoves, safeFolderName, targetsOf } from "../src/lib/receipt-organize.ts";
+
+const rf = (rel, path = rel) => ({ path, rel, size: 1 });
+const BOOKS = [
+  { number: 1, name: "여론조사", rows: [{ no: "1", amount: 10000 }, { no: "2", amount: 25000 }] },
+  { number: 2, name: "기말고사 간식드리미", rows: [{ no: "1", amount: 300000 }, { no: "2", amount: 45000 }, { no: "3", amount: 45000 }] },
+];
+const PLAN = [{ no: 1, name: "여론조사" }, { no: 2, name: "기말고사 간식드리미" }];
+
+test("영수증 정리: 제자리 파일은 그대로, 폴더 밖 번호 파일은 그 사업 폴더로", () => {
+  const part = { files: [rf("1 여론조사/1-1.jpg"), rf("1-2.jpg")], dirs: ["1 여론조사"], none: false };
+  const moves = planMoves(part, PLAN, BOOKS);
+  assert.deepEqual(moves.map((m) => [m.from, m.to, m.why]), [["1-2.jpg", "1 여론조사/1-2.jpg", "named"]]);
+});
+
+test("영수증 정리: 사진 금액이 남은 줄 하나와만 같을 때만 짝 — 같은 금액 줄이 둘이면 정하지 않는다", () => {
+  const part = {
+    files: [rf("2 기말고사 간식드리미/영수증a.png", "a"), rf("2 기말고사 간식드리미/영수증b.png", "b"), rf("2 기말고사 간식드리미/영수증c.png", "c"), rf("2 기말고사 간식드리미/영수증d.png", "d")],
+    dirs: ["2 기말고사 간식드리미"],
+    none: false,
+  };
+  const moves = planMoves(part, PLAN, BOOKS, { a: 300000, b: 45000 });
+  const by = Object.fromEntries(moves.map((m) => [m.path, m]));
+  assert.equal(by.a.target, "2-1");
+  assert.equal(by.a.why, "amount");
+  assert.equal(by.b.why, "none", "45,000원 줄이 둘이라 금액만으로는 못 정한다");
+  assert.equal(by.d.target, "", "파일 넷·남은 줄 둘이라 순서로도 정하지 않는다");
+});
+
+test("영수증 정리: 남은 파일 수와 줄 수가 같으면 이름 순서(숫자 자연 순)로 — why는 order", () => {
+  const part = { files: [rf("간식드리미 (10).jpg", "x10"), rf("간식드리미 (2).jpg", "x2"), rf("간식드리미 (1).jpg", "x1")], dirs: [], none: false };
+  const moves = planMoves(part, PLAN, BOOKS);
+  assert.deepEqual(moves.map((m) => [m.path, m.target, m.why]), [["x1", "2-1", "order"], ["x2", "2-2", "order"], ["x10", "2-3", "order"]]);
+  assert.equal(moves[0].to, "2 기말고사 간식드리미/2-1.jpg", "폴더가 없으면 'N 사업명'으로 만든다");
+});
+
+test("영수증 정리: 사업을 모르는 파일은 금액이 전체에서 한 줄과만 같을 때 짝, 아니면 직접 고르게", () => {
+  const part = { files: [rf("스캔1.jpg", "s1"), rf("스캔2.jpg", "s2")], dirs: [], none: false };
+  const moves = planMoves(part, PLAN, BOOKS, { s1: 25000, s2: 45000 });
+  assert.deepEqual(moves.map((m) => [m.path, m.target]), [["s1", "1-2"], ["s2", ""]]);
+});
+
+test("영수증 정리: 같은 자리 둘째 장은 (2), 반영하면 비게 된 옛 폴더는 빠지고 파일 열쇠는 그대로", () => {
+  const part = { files: [rf("1 여론조사/1-1.jpg", "k1"), rf("묶음/1-1.png", "k2")], dirs: ["1 여론조사", "묶음"], none: false };
+  const moves = planMoves(part, PLAN, BOOKS);
+  assert.equal(moves[0].to, "1 여론조사/1-1(2).png");
+  const next = applyMoves(part, moves);
+  assert.deepEqual(next.files.map((f) => [f.path, f.rel]), [["k1", "1 여론조사/1-1.jpg"], ["k2", "1 여론조사/1-1(2).png"]]);
+  assert.deepEqual(next.dirs, ["1 여론조사"]);
+});
+
+test("영수증 정리: 분류번호 칸 '1-3'·빈 칸은 끝 숫자·줄 순서로", () => {
+  assert.deepEqual(targetsOf([{ number: 3, name: "x", rows: [{ no: "3-1", amount: 1 }, { no: "", amount: 2 }] }]).map((t) => t.id), ["3-1", "3-2"]);
+});
+
+test("영수증 정리: 사업 이름을 모르면(양식을 읽기 전·번호 폴더 없음) 폴더를 지어내지 않는다", () => {
+  const part = { files: [rf("3-1.jpg")], dirs: [], none: false };
+  assert.equal(planMoves(part, [], [])[0].to, "");
+  const withDir = { files: [rf("3-1.jpg"), rf("3 축제/3-2.jpg")], dirs: ["3 축제"], none: false };
+  assert.equal(planMoves(withDir, [], [])[0].to, "3 축제/3-1.jpg", "이미 있는 번호 폴더로는 옮긴다");
+});
+
+test("사업 점검표: 주제·항목 id가 맞고 감사 사례에 단위·학기가 없다", async () => {
+  const { PROJECTS } = await import("../src/lib/projects.ts");
+  const { CHECKLISTS } = await import("../src/lib/checklists.ts");
+  const topics = new Set(CHECKLISTS.map((c) => c.id));
+  const ids = new Set();
+  const byId = new Map();
+  for (const p of PROJECTS) {
+    assert.ok(!ids.has(p.id), p.id);
+    ids.add(p.id);
+    assert.ok(p.title && p.hint && p.when, p.id);
+    assert.ok(p.samples.length >= 1 && p.cases.length >= 1, p.id);
+    for (const t of p.topics) assert.ok(topics.has(t), `${p.id}:${t}`);
+    const seen = new Set();
+    for (const it of p.items) {
+      assert.ok(!seen.has(it.id), `${p.id}:${it.id}`);
+      seen.add(it.id);
+      // 같은 id는 같은 항목이어야 한 번 확인한 것이 다른 사업에서도 맞다
+      if (byId.has(it.id)) assert.equal(byId.get(it.id), it, it.id);
+      byId.set(it.id, it);
+    }
+    for (const c of p.cases) assert.doesNotMatch(c, /\d{2}-\d학기|\d{4}학년도|[가-힣](대학|학과|학부|위원회) /, c);
+  }
+});
+
+test("영수증 정리: 같은 금액 사진이 둘이면 그 금액 줄이 하나여도 짝을 정하지 않는다", () => {
+  const part = { files: [rf("1 여론조사/사진a.jpg", "a"), rf("1 여론조사/사진b.jpg", "b"), rf("1 여론조사/사진c.jpg", "c")], dirs: ["1 여론조사"], none: false };
+  const moves = planMoves(part, PLAN, BOOKS, { a: 10000, b: 10000 });
+  assert.ok(moves.every((m) => m.why !== "amount"), JSON.stringify(moves.map((m) => [m.path, m.why])));
+});
+
+test("영수증 정리: 사업명의 '/'·금지 글자는 폴더 이름에서 빼고, 비면 폴더를 만들지 않는다", () => {
+  const books = [{ number: 3, name: "MT/엠티: \"봄\"", rows: [{ no: "1", amount: null }] }, { number: 4, name: "..", rows: [{ no: "1", amount: null }] }];
+  const part = { files: [rf("3-1.jpg", "a"), rf("4-1.jpg", "b")], dirs: [], none: false };
+  const by = Object.fromEntries(planMoves(part, [], books).map((m) => [m.path, m.to]));
+  assert.equal(by.a, "3 MT 엠티 봄/3-1.jpg");
+  assert.equal(by.b, "");
+  assert.equal(safeFolderName("행사.  "), "행사");
+});
+
+test("영수증 정리: 같은 자리 사본이 99장을 넘으면 옮기지 않아 경로가 겹치지 않는다", () => {
+  const files = Array.from({ length: 105 }, (_, i) => rf(`묶음${i}/1-1.jpg`, `k${i}`));
+  const moves = planMoves({ files, dirs: [], none: false }, PLAN, BOOKS);
+  const tos = moves.map((m) => m.to).filter(Boolean);
+  assert.equal(new Set(tos).size, tos.length);
+  assert.equal(tos.length, 99);
+});
+
+test("영수증 정리: 날짜·번호 꼴 폴더는 사업 폴더가 아니고, 다른 사업 폴더 안 번호 파일은 기본 체크하지 않는 'folder'", () => {
+  const books = [...BOOKS, { number: 12, name: "체육대회", rows: [{ no: "1", amount: null }] }];
+  const date = planMoves({ files: [rf("12.25 송년회/사진.jpg", "a")], dirs: [], none: false }, PLAN, books);
+  assert.notEqual(date[0].target, "12-1", "12.25는 날짜");
+  const other = planMoves({ files: [rf("2 기말고사 간식드리미/1-1.jpg", "b")], dirs: ["2 기말고사 간식드리미"], none: false }, PLAN, BOOKS);
+  assert.equal(other[0].why, "folder");
+  assert.equal(photosToRead(other).length, 0);
+});
+
+test("영수증 정리: 영수증철 표에 없는 번호 꼴 이름('12-25.jpg' 촬영일)은 기본 체크하지 않는 'absent'", () => {
+  const moves = planMoves({ files: [rf("12-25.jpg", "a"), rf("1-1.jpg", "b")], dirs: [], none: false }, PLAN, BOOKS);
+  const by = Object.fromEntries(moves.map((m) => [m.from, m.why]));
+  assert.equal(by["12-25.jpg"], "absent");
+  assert.equal(by["1-1.jpg"], "named");
+  assert.equal(photosToRead(moves).length, 0);
+  // 양식을 읽기 전(표 없음)에는 이름의 번호를 그대로 믿는다
+  const before = planMoves({ files: [rf("12-25.jpg", "a")], dirs: [], none: false }, PLAN, []);
+  assert.notEqual(before[0]?.why, "absent");
+});
+
+test("영수증 정리: 빈 분류번호는 안 쓴 번호, 999 넘는 번호는 줄 순서 · 엑셀은 이름 순서 자리를 받지 않음 · 확장자 없는 파일은 그대로", () => {
+  assert.deepEqual(targetsOf([{ number: 1, name: "x", rows: [{ no: "2", amount: 1 }, { no: "", amount: 2 }, { no: "", amount: 3 }] }]).map((x) => x.id), ["1-2", "1-3", "1-4"]);
+  assert.deepEqual(targetsOf([{ number: 1, name: "x", rows: [{ no: "1234", amount: 1 }] }]).map((x) => x.id), ["1-1"]);
+  const part = { files: [rf("1 여론조사/영수증철.xlsx", "x"), rf("1 여론조사/사진.jpg", "p")], dirs: ["1 여론조사"], none: false };
+  const by = Object.fromEntries(planMoves(part, PLAN, BOOKS).map((m) => [m.path, m]));
+  assert.equal(by.x.target, "");
+  const noExt = planMoves({ files: [rf("1-2", "n")], dirs: [], none: false }, PLAN, BOOKS);
+  assert.equal(noExt[0].to, "1 여론조사/1-2");
+});

@@ -23,20 +23,24 @@ router = APIRouter(prefix="/api/usage", dependencies=[Depends(origin_guard)])  #
 # 화면의 id와 같아야 한다 — web/src/app/write/page.tsx KINDS, web/src/lib/checklists.ts CHECKLISTS, auditkit-model KIT(12칸)
 WRITE_FORMS = ("payment", "incident", "change", "letter", "appoint", "pledge", "scholar", "settle", "minutes")
 CHECKLIST_TOPICS = ("fee", "privacy", "liquor", "sponsor", "copyright", "groupbuy", "safety")
+# 사업으로 찾기 (web/src/lib/projects.ts PROJECTS id)
+CHECKLIST_PROJECTS = ("snack", "hof", "sports", "assembly", "mt", "lecture", "event", "rental", "groupbuy", "festival", "club", "office")
 AUDIT_SLOTS = range(1, 13)
 
 ALLOWED = frozenset(
     [f"open-{m}" for m in db.MENUS]
     + [f"open-checklist-{t}" for t in CHECKLIST_TOPICS]  # 본 점검표 주제 (하루 한 번)
+    + [f"open-checklist-project-{p}" for p in CHECKLIST_PROJECTS]  # 본 사업 (하루 한 번)
     + ["plan-word", "plan-copy", "plan-save", "plan-edit"]
     + ["review-table", "review-recheck", "review-save"]
     + [f"write-{f}" for f in WRITE_FORMS]  # Word·엑셀 받기
     + [f"write-{f}-copy" for f in WRITE_FORMS]
     + ["write-minutes-save", "write-letter-number"]
-    + ["audit-zip", "audit-bulk", "audit-check"]
+    + ["audit-zip", "audit-bulk", "audit-check", "audit-organize"]
     + [f"audit-slot-{n}" for n in AUDIT_SLOTS]
     + [f"audit-none-{n}" for n in AUDIT_SLOTS]
     + [f"checklist-{t}-done" for t in CHECKLIST_TOPICS]
+    + [f"checklist-project-{p}-done" for p in CHECKLIST_PROJECTS]
     + ["checklist-consent-copy"]
 )
 # 계정당 하루 한 번만 — 메뉴·주제 열기, 그리고 칸을 고칠 때마다 서버가 다시 계산하는 사업계획서(입력마다 부르므로)

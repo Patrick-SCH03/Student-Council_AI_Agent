@@ -36,10 +36,12 @@ const NONE_MARK = /자료\s*없음/;
 const JUNK = /(^|\/)(__MACOSX|\.DS_Store|Thumbs\.db|desktop\.ini)(\/|$)|(^|\/)\._/i;
 
 export const squash = (s: string) => s.replace(/\s+/g, "");
-const base = (p: string) => p.split("/").pop() ?? p;
+/** 경로의 파일 이름 */
+export const base = (p: string) => p.split("/").pop() ?? p;
 const parent = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
 export const extOf = (p: string) => (/\.([^./]+)$/.exec(p)?.[1] ?? "").toLowerCase();
-const stem = (p: string) => base(p).replace(/\.[^.]+$/, "");
+/** 확장자를 뺀 파일 이름 */
+export const stem = (p: string) => base(p).replace(/\.[^.]+$/, "");
 
 export function cleanItems(items: Item[]): Item[] {
   return items.filter((i) => i.path && !JUNK.test(i.path));

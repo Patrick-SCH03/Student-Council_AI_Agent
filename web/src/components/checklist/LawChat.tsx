@@ -7,6 +7,7 @@ import { useRef, useState } from "react";
 
 import { Spinner } from "@/components/chat/parts";
 import { type LawAnswer, type LawTurn, SAMPLE_QUESTIONS, askLaw } from "@/lib/law";
+import { PROJECTS } from "@/lib/projects";
 import { BTN_GHOST, BTN_MD, BTN_PRIMARY, BTN_SM, CARD } from "@/lib/ui";
 
 type Entry = { q: string; res: LawAnswer };
@@ -79,7 +80,8 @@ function AnswerCard({ entry }: { entry: Entry }) {
   );
 }
 
-export default function LawChat({ topic }: { topic: string }) {
+/** compact: 점검표 옆 칸(넓은 화면)에 둘 때 — 답 목록만 스크롤된다 */
+export default function LawChat({ topic, compact = false }: { topic: string; compact?: boolean }) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [text, setText] = useState("");
   const [pending, setPending] = useState<string | null>(null);
@@ -104,14 +106,14 @@ export default function LawChat({ topic }: { topic: string }) {
     }
   };
 
-  const samples = SAMPLE_QUESTIONS[topic] ?? [];
+  const samples = SAMPLE_QUESTIONS[topic] ?? PROJECTS.find((p) => `p-${p.id}` === topic)?.samples ?? [];
 
   return (
-    <section className={`mt-4 p-5 sm:p-6 ${CARD}`}>
+    <section className={`${compact ? "" : "mt-4 "}p-5 sm:p-6 ${CARD}`}>
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-[18px] font-extrabold tracking-tight text-slate-950">점검표에 없는 걸 물어보세요</h2>
-          <p className="mt-1 text-[14px] text-slate-500">법제처 법령에서 조문을 찾아 답해요.</p>
+          <h2 className="text-[18px] font-extrabold tracking-tight text-slate-950">{compact ? "법령 더 물어보기" : "점검표에 없는 걸 물어보세요"}</h2>
+          <p className="mt-1 text-[14px] text-slate-500">{compact ? "점검표에 없는 것을 물으면 법제처 조문을 찾아 답해요." : "법제처 법령에서 조문을 찾아 답해요."}</p>
         </div>
         {entries.length > 0 && !pending && (
           <button type="button" onClick={() => setEntries([])} className={`${BTN_SM} ${BTN_GHOST} shrink-0`}>
@@ -136,7 +138,7 @@ export default function LawChat({ topic }: { topic: string }) {
       )}
 
       {(entries.length > 0 || pending) && (
-        <ul className="mt-5 space-y-5" aria-live="polite">
+        <ul className={`mt-5 space-y-5 ${compact ? "lg:max-h-[52vh] lg:overflow-y-auto lg:pr-1" : ""}`} aria-live="polite">
           {entries.map((e, i) => (
             <AnswerCard key={i} entry={e} />
           ))}
