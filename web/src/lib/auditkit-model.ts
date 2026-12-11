@@ -29,6 +29,24 @@ export const KIT: KitFolder[] = [
 ];
 
 const BASIS = "정기감사 공문·메뉴얼";
+
+// '고치는 방법'을 만드는 점검 — 서버 `api/app/auditkit/fix_text.py`의 FORM_CODES·SETTLE_CODES와 같아야 한다(회귀 테스트가 대조).
+// 폴더·파일 이름·자료끼리 대조 지적, '표가 없어요' 같은 구조 지적은 고칠 원문이 없어 뺀다
+export const FIX_CODES: Record<"form" | "settle", readonly string[]> = {
+  form: [
+    "form-detail-empty", "form-detail-missing", "form-detail-name", "form-detail-order", "form-detail-period",
+    "form-detail-short", "form-detail-unknown", "form-overview-blank", "form-overview-dup",
+    "form-overview-month", "form-overview-order", "form-rating", "pledge-empty",
+    "receipt-amount", "receipt-empty", "receipt-name", "receipt-number", "receipt-seq", "receipt-source", "receipt-title",
+  ],
+  settle: [
+    "settle-business-sum", "settle-business-unknown", "settle-diff", "settle-no-business",
+    "settle-title", "settle-title-year", "settle-total", "settle-txn-amount", "settle-txn-date", "settle-txn-kind",
+    "settle-txn-receipt", "settle-txn-year",
+  ],
+};
+export const fixKind = (code: string): "form" | "settle" | null =>
+  FIX_CODES.form.includes(code) ? "form" : FIX_CODES.settle.includes(code) ? "settle" : null;
 // '1) 이름'이 양식이지만 '1. 이름'·'1_이름'·'01 이름'도 같은 폴더로 본다 (파일럿 12-03) — 끝의 (?!\d)로 '2026 결산'은 빼고
 const KIT_SEG = /^0*(\d{1,2})(?!\d)\s*(\)|[.．_\-]|\s)\s*(.*)$/;
 const NONE_HEAD = /^[([]\s*자료\s*없음\s*[)\]]\s*[-_]?\s*/;

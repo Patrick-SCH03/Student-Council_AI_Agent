@@ -35,6 +35,7 @@ const TOOL_LABELS: Record<string, [Menu | "", string]> = {
   "review-audit-receipt": ["audit", "영수증 금액"],
   "review-audit-content": ["audit", "내용 점검"],
   "review-audit-draft": ["audit", "칸 초안"],
+  "review-audit-fix": ["audit", "고치는 방법"],
   "review-audit-cross": ["audit", "대조"],
 };
 

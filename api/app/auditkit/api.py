@@ -4,6 +4,7 @@ POST /api/audit-kit/read?type=form|settle|card&ext=hwp   본문 = 파일 → 구
                                                          정산서는 고칠 칸 목록(fixes)도 — 엑셀은 화면이 원본 사본에 고친다
                                                          양식은 고친 Word 재료(draft: 칸 배치 그대로의 표 + 고칠 칸)도
 POST /api/audit-kit/draft                                세부 표 칸 하나 + 사용자 메모 → 그 칸 초안 (LLM, 하루 한도)
+POST /api/audit-kit/fix                                  점검 사항 하나 + 점검 때 받은 구조 → 고칠 구절·초안·할 일 (LLM, 하루 한도)
 POST /api/audit-kit/receipt                              본문 = 영수증 사진 → 금액·날짜·상호 (LLM, 한 사람 한 장씩)
 POST /api/audit-kit/content                              세부 사업 사업내용 → 빠진 것 질문 (LLM)
 POST /api/audit-kit/cross                                읽은 구조들 + 영수증 폴더 목록 → 대조 점검 (계산만)
@@ -23,19 +24,20 @@ from pydantic import BaseModel, Field
 from app.auditkit import ai
 from app.auditkit.cardlog import parse_cardlog
 from app.auditkit.cross import CrossIn, cross_check
-from app.auditkit.form import DETAIL_FIELDS, check_form, parse_form
+from app.auditkit.fix_text import context_text, fix_kind, has_data, numbers_text, server_made
+from app.auditkit.form import DETAIL_FIELDS, AuditForm, check_form, parse_form
 from app.auditkit.form_fix import form_draft
-from app.auditkit.settle import check_settlement, parse_settlement
+from app.auditkit.settle import Settlement, check_settlement, parse_settlement
 from app.auditkit.settle_fix import settle_fixes
 from app import db
 from app.auth import current_user, origin_guard, require_role
 from app.config import MOCK_MODE
 from app.quota import llm_slots, metered
-from app.review import service
+from app.review import prompts, service
 from app.review.api import _huge, _turns
 from app.review.extract import MAX_BYTES, UnsupportedFile
 from app.review.isolate import ParserCrash, TooHeavy, extract_grid
-from app.review.models import Finding
+from app.review.models import BudgetDoc, Finding
 
 OPEN = True
 member = current_user if OPEN else require_role("admin")
@@ -45,6 +47,8 @@ READ_LIMIT = 60  # 사용자당 하루 파일 읽기 (양식·정산서·출납�
 RECEIPT_LIMIT = 400  # 사용자당 하루 영수증 사진 (장당 약 $0.0002)
 CONTENT_LIMIT = 20  # 사용자당 하루 사업내용 점검 (회당 약 $0.002)
 DRAFT_LIMIT = 40  # 사용자당 하루 세부 표 칸 초안 (건당 약 $0.0005)
+FIX_LIMIT = 60  # 사용자당 하루 '고치는 방법' (자료 글 1만 2천 자 상한 — 건당 약 $0.0003~0.001)
+FIX_MESSAGE = "오늘 '고치는 방법' 한도를 다 썼어요. 내일 다시 이용해 주세요."
 DRAFT_MESSAGE = "오늘 AI 초안 한도를 다 썼어요. 내일 다시 이용해 주세요."
 LIMIT_MESSAGE = "오늘 정기감사 점검 한도를 다 썼어요. 내일 다시 이용해 주세요."
 RECEIPT_MESSAGE = "오늘 영수증 읽기 한도를 다 썼어요. 내일 다시 이용해 주세요."
@@ -202,6 +206,45 @@ async def draft(body: DraftIn, user: dict = Depends(member)) -> dict:
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=503, detail="초안을 만들지 못했어요. 잠시 후 다시 시도해 주세요.") from e
     return {"text": text, "mock": MOCK_MODE}
+
+
+class FixIn(BaseModel):
+    finding: Finding
+    others: list[Finding] = Field(default_factory=list, max_length=30)  # 같은 자료의 다른 점검 사항
+    form: AuditForm | None = None
+    settle: Settlement | None = None
+
+
+@router.post("/fix")
+async def fix(body: FixIn, user: dict = Depends(member)) -> dict:
+    """문서 검토의 '고치는 방법'과 같은 거르기(구절은 자료에 있어야, 숫자는 지적·자료에 있는 것만) — 프롬프트만 제출 자료용"""
+    if len(body.model_dump_json()) > MAX_CROSS_JSON:
+        raise HTTPException(status_code=413, detail="자료가 너무 커요. 다시 점검한 뒤 시도해 주세요.")
+    if _huge(body.model_dump()):
+        raise HTTPException(status_code=422, detail="금액이 너무 커요. 표의 숫자를 확인해 주세요.")
+    # 지적 글은 서버가 만든 것이라 짧다 — 길면 화면이 보낸 게 아니다(자료 고르기가 낱말 수만큼 돈다, 리뷰 12-11)
+    if any(len(f.title) > 300 or len(f.where) > 300 or len(f.detail) > 2000 or len(f.basis) > 300
+           for f in (body.finding, *body.others)):
+        raise HTTPException(status_code=422, detail="점검 사항 글이 너무 길어요.")
+    kind = fix_kind(body.finding.code)
+    if kind is None:
+        raise HTTPException(status_code=422, detail="이 점검 사항은 고치는 방법을 만들지 않아요.")
+    if not has_data(kind, body.form, body.settle):
+        raise HTTPException(status_code=422, detail="점검한 자료가 없어요. 다시 점검한 뒤 시도해 주세요.")
+    others = [o for o in body.others if fix_kind(o.code) == kind]
+    about = f"{body.finding.title} {body.finding.where}"
+    try:
+        async with metered(user, "review-audit-fix", FIX_LIMIT, FIX_MESSAGE) as usage, llm_slots:
+            text = await asyncio.to_thread(context_text, kind, body.form, body.settle, about)
+            out, _ = await service.fix(body.finding, BudgetDoc(title=""), text, usage, others,
+                                       system=prompts.AUDIT_FIX_SYSTEM, numbers=numbers_text)
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001 — 점검 결과는 화면에 그대로 남는다
+        raise HTTPException(status_code=503, detail="고치는 방법을 만들지 못했어요. 잠시 후 다시 시도해 주세요.") from e
+    if out.quote and server_made(out.quote):
+        out.quote = ""  # '|'·행 번호·'(빈칸)'은 서버가 붙인 표시 — 문서 원문으로 보여 주지 않는다(고쳐 쓴 글은 넣을 글로 남김)
+    return {**out.model_dump(), "mock": MOCK_MODE}
 
 
 @router.post("/cross")

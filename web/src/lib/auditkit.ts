@@ -3,7 +3,7 @@
 
 import type { CardLog, FolderIndex } from "./auditkit-model.ts";
 import { request } from "./http.ts";
-import type { Finding } from "./review-model.ts";
+import type { Finding, Fix } from "./review-model.ts";
 
 export * from "./auditkit-model.ts";
 
@@ -31,6 +31,18 @@ type ReadOut = {
 };
 
 /** 세부 표 칸 하나의 초안 — 메모(사실)와 다른 칸 글을 보내 문장으로 다듬는다. 숫자는 보낸 글에 있는 것만 돌아온다 */
+/** 점검 사항 하나를 고치는 방법 (AI, 누를 때만 — 하루 횟수 제한). 자료는 점검 때 받은 구조를 그대로 보낸다 */
+export function fixFinding(
+  body: { finding: Finding; others: Finding[]; form: AuditForm | null; settle: Settlement | null },
+  signal?: AbortSignal,
+): Promise<Fix> {
+  return request(
+    "/api/audit-kit/fix",
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal },
+    "고치는 방법을 만들지 못했어요. 잠시 후 다시 시도해 주세요.",
+  );
+}
+
 export function draftField(
   body: { name: string; period: string; field: string; fields: Record<string, string>; notes: string },
   signal?: AbortSignal,

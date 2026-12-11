@@ -8,6 +8,7 @@ import asyncio
 import re
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from collections.abc import Callable
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -485,12 +486,14 @@ def _others_text(others: list[Finding]) -> str:
 
 
 async def fix(
-    finding: Finding, doc: BudgetDoc, text: str, usage: Usage | None = None, others: list[Finding] | None = None
+    finding: Finding, doc: BudgetDoc, text: str, usage: Usage | None = None, others: list[Finding] | None = None,
+    system: str = prompts.FIX_SYSTEM, numbers: Callable[[str], str] = lambda s: s,
 ) -> tuple[FixOut, Usage]:
     """점검 사항 하나를 고치는 방법. 목업이면 자리 표시 안내 한 줄, 믿을 만한 초안이 없으면 빈 결과(화면이 안내한다).
 
     모델이 옮긴 구절은 문서에 실제로 있을 때만, 고쳐 쓴 글·할 일은 점검 결과·문서·표에 있는 금액만 쓸 때만 내보낸다 —
     계산은 서버가 이미 했으므로 모델이 새로 셈한 숫자는 믿지 않는다 (2026-12-03).
+    numbers: 금액 대조 전에 양쪽 글에서 금액이 아닌 숫자(행 번호·날짜)를 지우는 함수 — 정기감사 자료 글용(리뷰 12-11).
     """
     usage = usage if usage is not None else Usage()
     if MOCK_MODE:
@@ -500,7 +503,7 @@ async def fix(
     masked = await asyncio.to_thread(lambda: mask_text(tame(text)))
     about = mask_text(_finding_text(finding) + _others_text(others or []))
     result = await claude_agents.structured(
-        prompts.FIX_SYSTEM,
+        system,  # 문서 검토(재정 문서)·정기감사 대비(제출 자료)가 같은 거르기를 쓴다
         prompts.FIX_USER.format(finding=plain(about), text=plain(masked[:MAX_FIX_TEXT])),
         _Fix,
         max_tokens=FIX_TOKENS,
@@ -509,14 +512,14 @@ async def fix(
     )
 
     def check() -> FixOut:
-        allowed = _amounts(about) | _amounts(masked) | _doc_amounts(doc.model_dump())
+        allowed = _amounts(numbers(about)) | _amounts(numbers(masked)) | _doc_amounts(doc.model_dump())
         # 길면 자르지 않고 버린다 — '1,500,000원'이 '1,500'에서 잘려 다른 금액이 되지 않게
         quote, revised = result.quote.strip(), result.revised.strip()
         if quote and (len(quote) > 200 or not _in_document(quote, _squash_text(masked))):
             quote = revised = ""  # 문서에 없는 구절을 고친 글은 어디를 고치라는 건지 알 수 없다
-        if revised and (len(revised) > 400 or _new_number(revised, allowed) or _squash_text(revised) == _squash_text(quote)):
+        if revised and (len(revised) > 400 or _new_number(numbers(revised), allowed) or _squash_text(revised) == _squash_text(quote)):
             revised = ""
-        steps = [s for s in (x.strip() for x in result.steps[:3]) if s and len(s) <= 200 and not _new_number(s, allowed)]
+        steps = [s for s in (x.strip() for x in result.steps[:3]) if s and len(s) <= 200 and not _new_number(numbers(s), allowed)]
         return FixOut(quote=mask_text(quote), revised=mask_text(revised), steps=[mask_text(s) for s in steps])
 
     return await asyncio.to_thread(check), usage
