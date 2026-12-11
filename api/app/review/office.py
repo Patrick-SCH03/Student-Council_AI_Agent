@@ -263,7 +263,8 @@ def hwp_section_blocks(section: bytes) -> list[dict]:
 
     def close_table() -> None:
         table = tables.pop()
-        cells = [[c, r, cs, rs, " ".join(t for t in texts if t).strip()] for (r, c), (cs, rs, texts) in sorted(table["cells"].items())]
+        # 칸 안 문단은 줄바꿈으로 잇는다 — 점검은 공백을 모아 읽고, 고친 Word는 줄을 그대로 옮긴다
+        cells = [[c, r, cs, rs, "\n".join(t for t in texts if t).strip()] for (r, c), (cs, rs, texts) in sorted(table["cells"].items())]
         if tables:
             parent = tables[-1]
             if parent["cell"] in parent["cells"]:
@@ -371,7 +372,7 @@ def _grid_table(t: ElementTree.Element) -> dict:
             if vmerge is not None and _attr(vmerge, "val") != "restart" and c in top:
                 top[c][3] += 1  # 위 칸에 이어진 칸 — 위 칸의 세로 병합을 한 줄 늘린다 (리뷰 M7)
                 continue
-            cell = [c, row, colspan, rowspan, " ".join(_walk(tc)).strip()]
+            cell = [c, row, colspan, rowspan, "\n".join(_walk(tc)).strip()]  # 칸 안 문단은 줄바꿈으로 (hwp와 같게)
             cells.append(cell)
             if vmerge is not None:
                 top[c] = cell

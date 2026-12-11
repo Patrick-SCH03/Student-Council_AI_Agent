@@ -9,6 +9,7 @@ import { useMemo, useRef, useState } from "react";
 
 import { Spinner } from "@/components/chat/parts";
 import ReceiptOrganizer from "@/components/audit/ReceiptOrganizer";
+import FormFixer from "@/components/audit/FormFixer";
 import SettleFixer from "@/components/audit/SettleFixer";
 import { nameWarnings } from "@/lib/audit";
 import {
@@ -21,6 +22,7 @@ import {
   MAX_SUBMISSION_BYTES,
   type Receipt,
   type CellFix,
+  type FormDraft,
   type Settlement,
   type Slot,
   type SlotFile,
@@ -263,6 +265,7 @@ export default function AuditKit() {
   const [form, setForm] = useState<AuditForm | null>(null);
   const [settle, setSettle] = useState<Settlement | null>(null);
   const [fixes, setFixes] = useState<CellFix[]>([]); // 정산서에서 고칠 칸 (답이 정해진 것만)
+  const [formDraft, setFormDraft] = useState<FormDraft | null>(null); // 양식을 새 Word로 옮길 표와 고칠 칸
   const [card, setCard] = useState<CardLog | null>(null);
   const [server, setServer] = useState<KitFinding[]>([]);
   const [cross, setCross] = useState<KitFinding[]>([]);
@@ -302,6 +305,7 @@ export default function AuditKit() {
     setForm(null);
     setSettle(null);
     setFixes([]);
+    setFormDraft(null);
     setCard(null);
     setServer([]);
     setCross([]);
@@ -418,6 +422,7 @@ export default function AuditKit() {
     let f: AuditForm | null = null;
     let s: Settlement | null = null;
     let fx: CellFix[] = [];
+    let fd: FormDraft | null = null;
     let c: CardLog | null = null;
     const found: KitFinding[] = [];
     try {
@@ -427,6 +432,7 @@ export default function AuditKit() {
         try {
           const out = await readKitFile("form", extOf(file.rel), await blob(file), ctrl.signal);
           f = out.form ?? null;
+          fd = out.draft ?? null;
           found.push(...tag(out.findings, KIT));
           mark("form", "done", `${short(file)} · 사업 ${f?.overview.length ?? 0}개 · 영수증철 표 ${f?.receipts.length ?? 0}개`);
         } catch (e) {
@@ -470,6 +476,7 @@ export default function AuditKit() {
       setForm(f);
       setSettle(s);
       setFixes(fx);
+      setFormDraft(fd);
       setCard(c);
       setServer(found);
       if (f?.details.some((d) => (d.fields["사업내용"] ?? "").trim())) {
@@ -703,9 +710,11 @@ export default function AuditKit() {
                     onApply={(next, n) => {
                       // 점검 결과는 옛 경로 기준이라 지우되, 읽어 둔 양식은 남겨 나머지 파일도 이어서 정리한다
                       const keep = form;
+                      const keepDraft = formDraft; // 양식 칸은 그대로라 고쳐 받기에 채우던 글·체크도 남긴다 (리뷰 L10)
                       const before = moved;
                       reset();
                       setForm(keep);
+                      setFormDraft(keepDraft);
                       setSlots((prev) => ({ ...prev, [no]: next }));
                       setMoved(before + n);
                     }}
@@ -716,7 +725,10 @@ export default function AuditKit() {
                     영수증 {moved}개를 영수증철 번호대로 옮겼어요. &lsquo;내용까지 점검&rsquo;을 다시 눌러 대조해 보세요.
                   </p>
                 )}
-                {no === planNo && Object.keys(questions).length > 0 && (
+                {no === planNo && formDraft && structure.formFile && (
+                  <FormFixer draft={formDraft} questions={questions} file={structure.formFile} busy={busy} />
+                )}
+                {no === planNo && !formDraft && Object.keys(questions).length > 0 && (
                   <div className="mt-3 rounded-xl border border-indigo-100 bg-indigo-50/40 px-3 py-2 text-[13px]">
                     <p className="font-semibold text-slate-900">사업내용에 더 적으면 좋은 것 (AI 제안)</p>
                     <ul className="mt-1 space-y-1">

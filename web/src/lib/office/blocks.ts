@@ -3,8 +3,19 @@
 
 /** distribute: 칸 너비에 글자를 고르게 벌린다 (공문의 수 신 자·제 목 칸) */
 export type Align = "left" | "center" | "right" | "distribute";
-/** lines: 손으로 채울 칸의 최소 높이(줄 수) — Word에서만 쓰고 복사용 글은 무시한다. shade: 이름 칸 음영 */
-export type Cell = { text: string; bold?: boolean; align?: Align; span?: number; table?: TableBlock | null; lines?: number; shade?: boolean };
+/** lines: 손으로 채울 칸의 최소 높이(줄 수) — Word에서만 쓰고 복사용 글은 무시한다. shade: 이름 칸 음영.
+ *  rowSpan: 아래로 합친 줄 수 — 아래 줄들에서는 이 칸을 빼고, 빠진 자리 뒤의 칸은 col(0부터 센 열)을 적는다 */
+export type Cell = {
+  text: string;
+  bold?: boolean;
+  align?: Align;
+  span?: number;
+  rowSpan?: number;
+  col?: number;
+  table?: TableBlock | null;
+  lines?: number;
+  shade?: boolean;
+};
 /** rowLines: 본문 줄마다 최소 높이(줄 수) — 서명 받을 줄처럼 넉넉해야 할 때.
  *  plain: 선 없는 정렬용 표(공문 머리·끝 칸) — sep는 복사용 글에서 칸을 잇는 문자.
  *  지금 만드는 곳은 없고, 전에 저장해 둔 문서를 다시 열 때를 위해 그리기만 남긴다 */
@@ -267,8 +278,9 @@ export function roughHeight(blocks: Block[]): number {
         const pad = b.plain ? 40 : 160;
         let tallest = Math.max(b.rowLines ?? 1, 1) * LINE + pad;
         for (const c of row) {
-          const share = b.widths.slice(col, col + (c.span ?? 1)).reduce((x, y) => x + y, 0) / sum;
-          col += c.span ?? 1;
+          const at = c.col ?? col;
+          const share = b.widths.slice(at, at + (c.span ?? 1)).reduce((x, y) => x + y, 0) / sum;
+          col = at + (c.span ?? 1);
           const inner = c.table ? roughHeight([c.table]) : textLines(c.text, Math.max(4, Math.floor(42 * share))) * LINE + pad;
           tallest = Math.max(tallest, inner, (c.lines ?? 1) * LINE + pad, b.plain ? 0 : ROW_MIN);
         }

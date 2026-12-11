@@ -2,6 +2,8 @@
 
 POST /api/audit-kit/read?type=form|settle|card&ext=hwp   본문 = 파일 → 구조 + 점검 (격리 프로세스, LLM 없음)
                                                          정산서는 고칠 칸 목록(fixes)도 — 엑셀은 화면이 원본 사본에 고친다
+                                                         양식은 고친 Word 재료(draft: 칸 배치 그대로의 표 + 고칠 칸)도
+POST /api/audit-kit/draft                                세부 표 칸 하나 + 사용자 메모 → 그 칸 초안 (LLM, 하루 한도)
 POST /api/audit-kit/receipt                              본문 = 영수증 사진 → 금액·날짜·상호 (LLM, 한 사람 한 장씩)
 POST /api/audit-kit/content                              세부 사업 사업내용 → 빠진 것 질문 (LLM)
 POST /api/audit-kit/cross                                읽은 구조들 + 영수증 폴더 목록 → 대조 점검 (계산만)
@@ -21,7 +23,8 @@ from pydantic import BaseModel, Field
 from app.auditkit import ai
 from app.auditkit.cardlog import parse_cardlog
 from app.auditkit.cross import CrossIn, cross_check
-from app.auditkit.form import check_form, parse_form
+from app.auditkit.form import DETAIL_FIELDS, check_form, parse_form
+from app.auditkit.form_fix import form_draft
 from app.auditkit.settle import check_settlement, parse_settlement
 from app.auditkit.settle_fix import settle_fixes
 from app import db
@@ -41,6 +44,8 @@ router = APIRouter(prefix="/api/audit-kit", dependencies=[Depends(origin_guard)]
 READ_LIMIT = 60  # 사용자당 하루 파일 읽기 (양식·정산서·출납부 — 고쳐서 다시 올리는 것까지)
 RECEIPT_LIMIT = 400  # 사용자당 하루 영수증 사진 (장당 약 $0.0002)
 CONTENT_LIMIT = 20  # 사용자당 하루 사업내용 점검 (회당 약 $0.002)
+DRAFT_LIMIT = 40  # 사용자당 하루 세부 표 칸 초안 (건당 약 $0.0005)
+DRAFT_MESSAGE = "오늘 AI 초안 한도를 다 썼어요. 내일 다시 이용해 주세요."
 LIMIT_MESSAGE = "오늘 정기감사 점검 한도를 다 썼어요. 내일 다시 이용해 주세요."
 RECEIPT_MESSAGE = "오늘 영수증 읽기 한도를 다 썼어요. 내일 다시 이용해 주세요."
 TOO_BIG = "파일이 너무 커요. 15MB 이하로 올려 주세요."
@@ -105,12 +110,14 @@ def _analyze(kind: str, grid: dict) -> dict:
 
 def _analyze_kind(kind: str, grid: dict) -> dict:
     if kind == "form":
-        form = parse_form(grid.get("blocks", []))
+        blocks = grid.get("blocks", [])
+        form = parse_form(blocks)
         findings = check_form(form)
         if grid.get("truncated") or form.truncated:
             findings.insert(0, Finding(code="form-truncated", level="확인 필요", title="양식이 너무 길어 앞부분만 읽었어요",
                                        detail="뒤쪽 표는 점검하지 않았어요."))
-        return {"form": form, "findings": findings}
+        # 고친 Word 재료 — 화면이 고른 칸만 바꿔 새 .docx를 만든다(한글 원본은 고쳐 쓰지 못한다)
+        return {"form": form, "findings": findings, "draft": form_draft(blocks, form, bool(grid.get("truncated")))}
     if kind == "settle":
         settle = parse_settlement(grid)
         findings = [Finding(**f) for f in grid.get("findings", [])] + check_settlement(settle)
@@ -171,6 +178,30 @@ async def content(body: ContentIn, user: dict = Depends(member)) -> dict:
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=503, detail="사업내용 점검을 하지 못했어요. 양식 점검 결과는 그대로 볼 수 있어요.") from e
     return {"questions": questions, "mock": MOCK_MODE}
+
+
+class DraftIn(BaseModel):
+    name: str = Field(default="", max_length=200)  # 사업명이 빈 세부 표도 다듬을 수 있게 (리뷰 L5)
+    period: str = Field(default="", max_length=200)
+    field: Literal[DETAIL_FIELDS]  # type: ignore[valid-type]
+    fields: dict[str, str] = Field(default_factory=dict, max_length=4)
+    notes: str = Field(default="", max_length=800)
+
+
+@router.post("/draft")
+async def draft(body: DraftIn, user: dict = Depends(member)) -> dict:
+    if any(k not in DETAIL_FIELDS or len(v) > 3000 for k, v in body.fields.items()):
+        raise HTTPException(status_code=422, detail="칸 글이 너무 길어요.")
+    if not body.notes.strip() and not body.fields.get(body.field, "").strip():
+        raise HTTPException(status_code=422, detail="무엇을 했는지 메모를 짧게 적어 주세요.")
+    try:
+        async with metered(user, "review-audit-draft", DRAFT_LIMIT, DRAFT_MESSAGE) as usage, llm_slots:
+            text = await ai.draft_field(body.name, body.period, body.fields, body.field, body.notes, usage.add)
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail="초안을 만들지 못했어요. 잠시 후 다시 시도해 주세요.") from e
+    return {"text": text, "mock": MOCK_MODE}
 
 
 @router.post("/cross")
