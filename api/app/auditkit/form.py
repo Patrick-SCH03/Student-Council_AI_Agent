@@ -28,18 +28,26 @@ MAX_MATCH_NAME = 200  # difflib에 넣는 이름 길이 상한
 TOTAL_WORDS = {"합계", "계", "소계", "총계", "총합계"}
 
 
+Spot = tuple[int, int]  # (행, 열) — 표 격자 안 칸 위치. 고친 Word 만들기(form_fix)만 쓰고 응답에는 싣지 않는다
+
+
 class PlanRow(BaseModel):
     no: int
     period: str = ""
     name: str = ""
     schedule: str = ""
     rating: str = ""
+    at: int = Field(default=-1, exclude=True)  # 표 격자의 행
 
 
 class Detail(BaseModel):
     name: str = ""
     period: str = ""
     fields: dict[str, str] = Field(default_factory=dict)
+    block: int = Field(default=-1, exclude=True)
+    name_at: Spot | None = Field(default=None, exclude=True)
+    period_at: Spot | None = Field(default=None, exclude=True)
+    field_at: dict[str, Spot] = Field(default_factory=dict, exclude=True)
 
 
 class ReceiptRow(BaseModel):
@@ -47,17 +55,24 @@ class ReceiptRow(BaseModel):
     source: str = ""
     amount: int | None = None
     amount_text: str = ""
+    at: int = Field(default=-1, exclude=True)
 
 
 class ReceiptBook(BaseModel):
     number: int | None = None
     name: str = ""
     rows: list[ReceiptRow] = Field(default_factory=list, max_length=500)
+    block: int = Field(default=-1, exclude=True)
+    head: int = Field(default=0, exclude=True)  # 표 안 머리줄 행 — 위쪽 행은 표 안에 넣은 '1. 사업명' 제목
+    titled: bool = Field(default=False, exclude=True)  # 제목을 표 첫 줄에서 읽었다
+    no_col: int = Field(default=0, exclude=True)
+    title_raw: str = Field(default="", exclude=True)  # '1. 사업명' 꼴이 아닌 제목
 
 
 class Pledge(BaseModel):
     name: str = ""
     empty: list[str] = Field(default_factory=list)
+    block: int = Field(default=-1, exclude=True)
 
 
 class AuditForm(BaseModel):
@@ -69,6 +84,8 @@ class AuditForm(BaseModel):
     pledges: list[Pledge] = Field(default_factory=list, max_length=300)
     year: int | None = None  # 문서에서 가장 많이 쓴 연도 — 고칠 시기 예시에 쓴다
     truncated: bool = False  # 표·사업이 너무 많아 앞부분만 읽었다
+    overview_block: int = Field(default=-1, exclude=True)
+    overview_cols: dict[str, int] = Field(default_factory=dict, exclude=True)  # period·name·schedule·rating → 열
 
 
 # ---------------------------------------------------------------- 읽기
@@ -127,7 +144,7 @@ def parse_form(blocks: list[dict]) -> AuditForm:
     seen_plan = False
     last_title = ""  # 영수증철 표 바로 앞의 '2. 사업명'
     budget = MAX_DOC_CELLS
-    for block in blocks:
+    for index, block in enumerate(blocks):
         grid = matrix(block["t"]) if "t" in block else []
         budget -= sum(len(r) for r in grid)
         if budget < 0:
@@ -150,12 +167,13 @@ def parse_form(blocks: list[dict]) -> AuditForm:
             break
         if kind == "overview" and not form.overview:
             _read_overview(grid, form)
+            form.overview_block = index
         elif kind == "detail" and (section in ("plan", "other") or not seen_plan):
-            form.details.append(_read_detail(grid))
+            form.details.append(_read_detail(grid).model_copy(update={"block": index}))
         elif kind == "receipt":
-            form.receipts.append(_read_book(grid, last_title))
+            form.receipts.append(_read_book(grid, last_title).model_copy(update={"block": index}))
         elif kind == "pledge":
-            form.pledges.append(_read_pledge(grid))
+            form.pledges.append(_read_pledge(grid).model_copy(update={"block": index}))
     years = Counter(int(y) for b in form.details for y in _YEAR.findall(b.period))
     form.year = years.most_common(1)[0][0] if years else None
     return form
@@ -193,7 +211,8 @@ def _read_overview(grid: list[list[str]], form: AuditForm) -> None:
     period, name, schedule, rating = col("시기"), col("사업명"), col("일정"), col("평가")
     form.overview_found = True
     form.rating_column = rating is not None
-    for row in grid[1:]:
+    form.overview_cols = {k: v for k, v in (("period", period), ("name", name), ("schedule", schedule), ("rating", rating)) if v is not None}
+    for at, row in enumerate(grid[1:], 1):
         if len(form.overview) >= MAX_ITEMS:
             form.truncated = True
             break
@@ -201,7 +220,7 @@ def _read_overview(grid: list[list[str]], form: AuditForm) -> None:
         if not get(name) and not get(schedule) and not (get(rating) and "★" in get(rating)):
             continue  # 빈 줄 (양식의 남는 칸)
         form.overview.append(PlanRow(no=len(form.overview) + 1, period=get(period), name=get(name),
-                                     schedule=get(schedule), rating=get(rating)))
+                                     schedule=get(schedule), rating=get(rating), at=at))
 
 
 def _value(row: list[str]) -> str:
@@ -210,19 +229,28 @@ def _value(row: list[str]) -> str:
     return rest[0] if rest else ""
 
 
+def _value_col(row: list[str]) -> int:
+    """_value가 읽은 칸의 열 — 비었으면 라벨 바로 옆 칸"""
+    return next((i for i, c in enumerate(row) if i and c), 1)
+
+
 def _read_detail(grid: list[list[str]]) -> Detail:
     detail = Detail()
     first = [c for c in grid[0] if c]
     if len(set(first)) == 1 and _label(first[0]) not in ("시기", *DETAIL_FIELDS):
         detail.name = _detail_name(first[0])
-    for row in grid:
+        detail.name_at = (0, next(i for i, c in enumerate(grid[0]) if c))
+    for r, row in enumerate(grid):
         label = _label(row[0]) if row else ""
         if label == "사업명":
             detail.name = _detail_name(_value(row))
+            detail.name_at = (r, _value_col(row))
         elif label == "시기":
             detail.period = _value(row)
+            detail.period_at = (r, _value_col(row))
         elif label in DETAIL_FIELDS:
             detail.fields[label] = _value(row)
+            detail.field_at[label] = (r, _value_col(row))
     for f in DETAIL_FIELDS:
         detail.fields.setdefault(f, "")
     return detail
@@ -234,22 +262,27 @@ def _read_book(grid: list[list[str]], title: str) -> ReceiptBook:
     above = {clean(c) for row in grid[:h] for c in row if clean(c)}
     if len(above) == 1 and _BOOK_TITLE.match(next(iter(above))):
         title = next(iter(above))  # 표 첫 줄에 넣은 '1. 사업명'
+        book.titled = True
+    book.head = h
     m = _BOOK_TITLE.match(clean(title))
     if m:
         book.number, book.name = int(m[1]), _unwrap(m[2])
+    elif title and not _HEADING.match(clean(title)) and len(clean(title)) <= 80:
+        book.title_raw = clean(title)  # '■ 개강총회'처럼 번호 없는 제목도 고친 Word에 남긴다 (리뷰 M6)
     grid = grid[h:]
     head = [squash(c) for c in grid[0]]
     i_no = next((i for i, h in enumerate(head) if "분류" in h), 0)
     i_src = next((i for i, h in enumerate(head) if "구분" in h or "출처" in h), None)
     i_amt = next((i for i, h in enumerate(head) if "금액" in h), None)
-    for row in grid[1:MAX_BOOK_ROWS + 1]:
+    book.no_col = i_no
+    for at, row in enumerate(grid[1:MAX_BOOK_ROWS + 1], h + 1):
         get = lambda i: row[i] if i is not None and i < len(row) else ""  # noqa: E731
         src, amt = get(i_src), get(i_amt)
         if not src and not amt:
             continue  # 번호만 미리 적힌 빈 줄
         if any(squash(c) in TOTAL_WORDS for c in row[: i_amt if i_amt is not None else len(row)]):
             continue  # 표 끝 '합계' 줄은 지출이 아니다
-        book.rows.append(ReceiptRow(no=get(i_no), source=src, amount=amount(amt), amount_text=amt))
+        book.rows.append(ReceiptRow(no=get(i_no), source=src, amount=amount(amt), amount_text=amt, at=at))
     return book
 
 
@@ -289,6 +322,12 @@ def _f(code: str, level: str, title: str, detail: str = "", where: str = "") -> 
     return Finding(code=code, level=level, title=title, detail=detail, basis=MANUAL, where=where[:200])
 
 
+# 날짜 하나: (연도 구분자)? 월 구분자 일 — '9월 5일 18시'·'11월 3일 1차'처럼 숫자가 더 붙으면 날짜로 보지 않는다 (리뷰 M1)
+_ONE_DATE = re.compile(
+    r"(?:(\d{4}|\d{2})\s?(?:년|[.\-/])\s?)?(\d{1,2})\s?(?:월|[.\-/])\s?(\d{1,2})\s?(?:일|\.)?\s?(?:\([월화수목금토일]\))?"
+)
+
+
 def _example(period: str, year: int | None) -> str:
     """'2026.09.07~2026.09.18' → '2026년 9월 7일 ~ 2026년 9월 18일'. 연도가 없으면 문서의 연도로. 못 바꾸면 빈 글."""
     parts = re.split(r"\s?[~∼]\s?", clean(period))
@@ -296,14 +335,13 @@ def _example(period: str, year: int | None) -> str:
         return ""
     out = []
     for p in parts:
-        nums = [int(n) for n in _NUMS.findall(p)]
-        if len(nums) == 3:
-            y, mo, d = nums
-            y = y + 2000 if y < 100 else y
-        elif len(nums) == 2 and year:
-            y, (mo, d) = year, nums
-        else:
+        m = _ONE_DATE.fullmatch(p.strip())
+        if not m or (not m[1] and not year):
             return ""
+        if m[1] and len(m[1]) == 2 and int(m[1]) < 20:
+            return ""  # '10.1.5'는 2010년이 아니다 — 두 자리 연도는 20 이상만 (리뷰 N5)
+        y, mo, d = (int(m[1]) if m[1] else year), int(m[2]), int(m[3])
+        y = y + 2000 if y < 100 else y
         try:
             date(y, mo, d)
         except ValueError:

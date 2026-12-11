@@ -4680,6 +4680,133 @@ def _():
     admin.stop()
 
 
+@case("정기감사 양식 고쳐 받기: 표를 칸 배치(세로 병합 포함) 그대로 옮기고, 시기·별점·이름·분류번호·빠진 세부 표·순서를 고칠 칸으로 낸다 (12-11)")
+def _():
+    from app.auditkit.form import parse_form
+    from app.auditkit.form_fix import _find, form_draft, month_of, rebuild, stars_of
+    from app.review.extract import extract_grid
+
+    blocks = extract_grid("a.docx", _docx(_AUDIT_FORM))["blocks"]
+    form = parse_form(blocks)
+    assert '"block"' not in form.model_dump_json() and '"at"' not in form.model_dump_json()  # 칸 위치는 응답·대조 입력에 싣지 않는다
+    d = form_draft(blocks, form)
+    kinds = [(x.kind, x.section, x.optional) for x in d.tables]
+    assert kinds == [("overview", "Ⅱ. 사업계획서 및 평가서", ""), ("detail", "Ⅱ. 사업계획서 및 평가서", ""), ("detail", "Ⅱ. 사업계획서 및 평가서", ""),
+                     ("receipt", "Ⅲ. 영수증철", ""), ("receipt", "Ⅲ. 영수증철", ""), ("detail", "Ⅱ. 사업계획서 및 평가서", "form-detail-missing:5")], kinds
+    assert d.tables[3].title == "1. 소프트웨어융합대학 여론조사" and d.tables[3].rows[0][0].text == "분류번호"
+    got = {e.code: (e.on, [(c.table, c.row, c.col, c.before, c.after) for c in e.changes]) for e in d.edits}
+    assert got["form-rating"] == (True, [(0, 2, 3, "4점", "★★★★☆")])
+    assert got["form-detail-period"] == (True, [(2, 1, 1, "26.04.03", "2026년 4월 3일")])
+    assert got["form-detail-unknown"] == (False, [(2, 0, 0, "소융대 MT", "소프트웨어융합대학 MT")])  # 많이 다른 이름은 기본으로 고르지 않는다
+    assert got["receipt-seq"] == (True, [(4, 2, 0, "3", "2")])  # 빈 줄('3' 뒤 내용 없음)은 세지 않는다
+    assert got["form-detail-missing"][0] and "form-overview-month" not in got  # '상시'는 월로 바꾸지 않는다
+    order = next(e for e in d.edits if e.code == "form-detail-order")
+    assert order.order == [1, 5, 2] and d.tables[5].rank == 2 and d.tables[2].rank is None
+    assert next(e for e in d.edits if e.code == "form-detail-unknown").rank == 1
+    assert d.tables[2].needs == ["사업내용", "사업평가", "개선방향"] and d.tables[2].slots["시기"] == (1, 1)
+    assert d.tables[1].needs == [] and d.tables[5].needs == ["기획의도", "사업내용", "사업평가", "개선방향"]
+    # 세로 병합: 맨 위 행에만 두고, 아래 행 위치로 찾아도 그 칸
+    t = rebuild([[0, 0, 1, 2, "구분"], [1, 0, 1, 1, "가"], [1, 1, 1, 1, "나"], [0, 2, 2, 1, "합계"]])
+    assert [[(c.col, c.span, c.rows, c.text) for c in r] for r in t.rows] == [[(0, 1, 2, "구분"), (1, 1, 1, "가")], [(1, 1, 1, "나")], [(0, 2, 1, "합계")]]
+    assert _find(t, 1, 0)[0] == 0 and _find(t, 2, 1) is None
+    # 월·별점
+    assert [month_of(x) for x in ("10.1~10.3", "2026.10.01", "26.10.01", "10/15", "~2026.10.31", "2026년 10월", "상시", "13.1")] == [
+        "10월", "10월", "10월", "10월", "10월", "10월", "", ""]
+    assert [stars_of(x) for x in ("4/5", "4점", "★★★★", "⭐⭐⭐", "☆☆☆☆☆", "★★★★☆", "좋음", "0점")] == [
+        "★★★★☆", "★★★★☆", "★★★★☆", "★★★☆☆", "", "", "", ""]
+
+
+@case("정기감사 칸 초안 API: 로그인·Origin, 메모나 칸 글이 있어야, 목업은 LLM 없이, 입력에 없는 숫자가 든 줄은 버린다 (12-11)")
+def _():
+    from app import auth
+    from app.auditkit import ai
+
+    c = _https_client()
+    body = {"name": "새내기 행사", "period": "2026년 3월 4일", "field": "사업내용", "fields": {"기획의도": "친목"}, "notes": "운동장에서 공 차기"}
+    assert c.post("/api/audit-kit/draft", json=body, headers=_ORIGIN).status_code == 401
+    with patch.object(auth, "_google_signing_key", lambda _t: _KEY.public_key()):
+        c.post("/api/auth/google", json={"credential": _make_token(sub="auditdraft", email="auditdraft@inha.edu")}, headers=_ORIGIN)
+    assert c.post("/api/audit-kit/draft", json=body).status_code == 403  # Origin 없음
+    r = c.post("/api/audit-kit/draft", json=body, headers=_ORIGIN)
+    assert r.status_code == 200 and r.json()["mock"] is True and "운동장에서 공 차기" in r.json()["text"], r.text
+    assert c.post("/api/audit-kit/draft", json={**body, "notes": " "}, headers=_ORIGIN).status_code == 422
+    assert c.post("/api/audit-kit/draft", json={**body, "field": "시기"}, headers=_ORIGIN).status_code == 422
+    assert c.post("/api/audit-kit/draft", json={**body, "fields": {"모르는 칸": "x"}}, headers=_ORIGIN).status_code == 422
+    assert c.post("/api/audit-kit/draft", json={**body, "notes": "가" * 801}, headers=_ORIGIN).status_code == 422
+    # 칸에 글이 있으면 메모 없이도 다듬는다
+    assert c.post("/api/audit-kit/draft", json={**body, "notes": "", "fields": {"사업내용": "공 차기"}}, headers=_ORIGIN).status_code == 200
+    # 모델 출력 거르기: 입력에 없는 숫자가 든 줄만 뺀다, 길면 버린다
+    src = "참가자 30명 · 상품 1,200원"
+    assert ai.tidy_draft("참가자 30명이 모였습니다.\n1200원짜리 상품을 줬습니다.\n50명이 만족했습니다.", "사업내용", src) == \
+        "참가자 30명이 모였습니다.\n1200원짜리 상품을 줬습니다."
+    assert ai.tidy_draft("가" * 1401, "사업내용", src) == ""
+    assert "010-1234-5678" not in ai.tidy_draft("문의 010-1234-5678", "사업내용", "010-1234-5678")
+    # 날짜 꼴이 달라도 같은 숫자, 차례의 1은 지어낸 숫자로 보지 않는다 (리뷰 M8) · 사업명이 빈 표도 다듬는다 (리뷰 L5)
+    src = "시기: 2026.10.01 메모: 10.1 학생회관에서 기념품 30개"
+    assert ai.tidy_draft("2026년 10월 1일 30개를 배부했습니다.\n1부 행사에서 나눴습니다.\n50명이 왔습니다.", "사업내용", src) == \
+        "2026년 10월 1일 30개를 배부했습니다.\n1부 행사에서 나눴습니다."
+    assert c.post("/api/audit-kit/draft", json={**body, "name": ""}, headers=_ORIGIN).status_code == 200
+
+
+@case("정기감사 양식 고쳐 받기 리뷰 반영(12-11): 날짜 아닌 숫자는 시기로 안 바꾸고, 내용이 빠지거나 두 달·번호만 적힌 빈 줄이면 기본으로 안 고르고, 합친 번호 칸은 한 건")
+def _():
+    from app.auditkit.form import _example, parse_form
+    from app.auditkit.form_fix import form_draft, month_of, rebuild
+
+    assert [_example(x, 2026) for x in ("9월 5일 18시", "11월 3일 1차", "1차: 9.5", "26.9.7", "9/7", "2026.09.07~2026.09.18", "10.1.(수)")] == [
+        "", "", "", "2026년 9월 7일", "2026년 9월 7일", "2026년 9월 7일 ~ 2026년 9월 18일", "2026년 10월 1일"]
+    assert month_of("3/4분기") == ""
+    assert len(rebuild([[0, 0, 1, 1, "가" * 3599]]).rows[0][0].text) == 3599  # 긴 칸도 자르지 않는다 (M5)
+
+    def row(r: int, *texts: str, span: int = 1) -> list[list]:
+        return [[c if c == 0 else c + span - 1, r, span if c == 0 else 1, 1, x] for c, x in enumerate(texts)]
+
+    ov = {"t": [*row(0, "시기", "사업명", "일정", "평가"), [0, 1, 1, 2, "9~10월"], [1, 1, 1, 1, "축제"], [2, 1, 1, 1, "9.5~10.3"],
+                [3, 1, 1, 1, "★★★★☆"], [1, 2, 1, 1, "체육대회"], [2, 2, 1, 1, "10.10"], [3, 2, 1, 1, "★★★☆☆"]]}
+    fest = {"t": [*row(0, "사업명", "축제"), *row(1, "시기", "2026년 9월 5일 18시 학생회관"), *row(2, "기획의도", "a"),
+                  *row(3, "사업내용", "x" * 80), *row(4, "사업평가", "b"), *row(5, "개선방향", "c")]}
+    # 라벨이 두 열을 덮고 값 칸이 빈 세부 표 (L4)
+    wide = {"t": [[0, 0, 1, 1, "사업명"], [1, 0, 2, 1, "체육대회"], [0, 1, 1, 1, "시기"], [1, 1, 2, 1, "2026년 10월 10일"],
+                  [0, 2, 2, 1, "기획의도"], [2, 2, 1, 1, ""], [0, 3, 1, 1, "사업내용"], [1, 3, 2, 1, "y" * 80],
+                  [0, 4, 1, 1, "사업평가"], [1, 4, 2, 1, "b"], [0, 5, 1, 1, "개선방향"], [1, 5, 2, 1, "c"]]}
+    head = row(0, "분류번호", "구분", "금액")
+    book1 = {"t": [*head, *row(1, "1", "교비", "1,000"), [0, 2, 1, 2, "2"], [1, 2, 1, 1, "교비"], [2, 2, 1, 1, "2,000"],
+                   [1, 3, 1, 1, "자치비"], [2, 3, 1, 1, "500"], *row(4, "4", "교비", "700")]}
+    book2 = {"t": [*head, *row(1, "1", "교비", "1,000"), *row(2, "2", "", ""), *row(3, "3", "교비", "300")]}
+    roster = {"t": [*row(0, "이름", "직책"), *row(1, "가", "나"), *row(2, "다", "라")]}
+    blocks = [ov, fest, wide, {"p": "3. 축제!"}, book1, {"p": "2. 체육대회"}, book2, roster]
+    form = parse_form(blocks)
+    d = form_draft(blocks, form)
+    assert d.skipped == 1 and not d.truncated
+    got = {e.id: e for e in d.edits}
+    month = [e for e in d.edits if e.code == "form-overview-month"]
+    assert [(e.on, e.changes[0].after) for e in month] == [(False, "9월")], month  # 세로로 합친 시기 칸은 한 번, 두 달이면 고르지 않는다
+    period = [e for e in d.edits if e.code == "form-detail-period"]
+    assert [(e.on, e.changes[0].after) for e in period] == [(False, "2026년 9월 5일")] and "18시 학생회관" in period[0].detail
+    assert d.tables[2].slots["기획의도"] == (2, 2) and "기획의도" in d.tables[2].needs
+    b1, b2 = (i for i, t in enumerate(d.tables) if t.kind == "receipt")
+    assert (d.tables[b1].title_no, d.tables[b1].title_name) == ("3", "축제!")
+    assert [(c.row, c.col, c.before, c.after) for c in got[f"receipt-name:{b1}"].changes] == [(-1, 1, "축제!", "축제")]
+    assert [(c.row, c.col, c.before, c.after) for c in got[f"receipt-number:{b1}"].changes] == [(-1, 0, "3", "1")]
+    seq1, seq2 = got[f"receipt-seq:{b1}"], got[f"receipt-seq:{b2}"]
+    assert seq1.on and [(c.table, c.row, c.before, c.after) for c in seq1.changes] == [(b1, 4, "4", "3")]  # 합친 '2'는 한 건
+    assert not seq2.on and [(c.row, c.before, c.after) for c in seq2.changes] == [(3, "3", "2")]  # 빈 줄의 '2'와 겹친다
+    # 재검토(N2·N3·N4·N5): 하이픈 두 달·같은 달의 날, 큰 표는 짓기 전에 멈춤, 빈 값 칸, 안내문 제목, 두 자리 연도
+    from app.auditkit.form_fix import _spans_months
+    assert [_spans_months(p, month_of(p)) for p in ("9-10월", "3~4월", "10.1~3", "10.01 ~ 03", "10.1~10.3", "9.29~10.3")] == [
+        True, True, False, False, False, True]
+    assert _example("10.1.5", 2026) == "" and _example("26.1.5", 2026) == "2026년 1월 5일"
+    huge = [{"t": [*row(0, "시기", "x"), *row(1, "기획의도", "x"), *row(2, "사업내용", "x"), [59, 599, 1, 1, "x"]]} for _ in range(20)]
+    assert form_draft(huge, parse_form(huge)) is None
+    four = {"t": [*row(0, "사업명", "축제"), *row(1, "시기", "2026년 9월 5일"), *row(2, "기획의도", "a"),
+                  *row(3, "사업내용", "", "담당", "총무부"), *row(4, "사업평가", "b"), *row(5, "개선방향", "c")]}
+    blocks2 = [ov, four, {"p": "※ 영수증은 사업별로 붙입니다."}, book1, book2]
+    d2 = form_draft(blocks2, parse_form(blocks2))
+    det = next(t for t in d2.tables if t.kind == "detail" and not t.optional)
+    assert det.slots["사업내용"] == (3, 1) and "사업내용" in det.needs  # 옆 라벨('담당')이 아니라 빈 값 칸
+    assert [t.title for t in d2.tables if t.kind == "receipt"] == ["", ""]  # 안내문은 제목으로 쓰지 않는다
+
+
 @case("정기감사 리뷰 반영(12-03): 큰 입력에도 빨리 끝나고, 통장식 내역·엑셀 날짜로 바뀐 번호·합계 줄·워드 세로 병합·한글 안쪽 표를 바르게 읽는다")
 def _():
     import time

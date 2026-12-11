@@ -20,7 +20,27 @@ export type Settlement = { title: string; budget: unknown[]; totals: unknown[]; 
 export type Receipt = { total: number | null; date: string; store: string; readable: boolean; mock?: boolean };
 
 export type { CellFix } from "./settle-fix.ts";
-type ReadOut = { form?: AuditForm; settle?: Settlement; card?: CardLog; findings: Finding[]; fixes?: import("./settle-fix.ts").CellFix[] };
+export type { FormDraft } from "./form-fix.ts";
+type ReadOut = {
+  form?: AuditForm;
+  settle?: Settlement;
+  card?: CardLog;
+  findings: Finding[];
+  fixes?: import("./settle-fix.ts").CellFix[];
+  draft?: import("./form-fix.ts").FormDraft | null;
+};
+
+/** 세부 표 칸 하나의 초안 — 메모(사실)와 다른 칸 글을 보내 문장으로 다듬는다. 숫자는 보낸 글에 있는 것만 돌아온다 */
+export function draftField(
+  body: { name: string; period: string; field: string; fields: Record<string, string>; notes: string },
+  signal?: AbortSignal,
+): Promise<{ text: string; mock: boolean }> {
+  return request(
+    "/api/audit-kit/draft",
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal },
+    "초안을 만들지 못했어요. 잠시 후 다시 시도해 주세요.",
+  );
+}
 
 export function readKitFile(type: "form" | "settle" | "card", ext: string, data: Blob, signal?: AbortSignal): Promise<ReadOut> {
   return request(

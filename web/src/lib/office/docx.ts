@@ -182,6 +182,7 @@ function tableOf(t: TableBlock, total: number, nested = false): Table {
     return new TableCell({
       children,
       columnSpan: span > 1 ? span : undefined,
+      rowSpan: (c.rowSpan ?? 1) > 1 ? c.rowSpan : undefined, // 아래 줄의 이어지는 칸은 docx가 채운다
       width: { size: width, type: WidthType.DXA },
       verticalAlign: (tall && !style.center) || t.plain ? VerticalAlign.TOP : VerticalAlign.CENTER, // 총회 자료 꼴은 늘린 칸도 가운데(표본)
       margins: t.plain
@@ -209,8 +210,9 @@ function tableOf(t: TableBlock, total: number, nested = false): Table {
         cantSplit: !splittable(row),
         height: t.plain ? undefined : { value: nested ? rowMin : Math.max(rowMin, rowHeight(lines)), rule: HeightRule.ATLEAST },
         children: row.map((c) => {
-          const out = cellOf(c, col, false, keepNext);
-          col += c.span ?? 1;
+          const at = c.col ?? col; // 위 줄에서 내려온 합친 칸이 있으면 열 번호를 따로 적어 둔다
+          const out = cellOf(c, at, false, keepNext);
+          col = at + (c.span ?? 1);
           return out;
         }),
       }),

@@ -36,7 +36,7 @@ ALLOWED = frozenset(
     + [f"write-{f}" for f in WRITE_FORMS]  # Word·엑셀 받기
     + [f"write-{f}-copy" for f in WRITE_FORMS]
     + ["write-minutes-save", "write-letter-number"]
-    + ["audit-zip", "audit-bulk", "audit-check", "audit-organize", "audit-settle-fix"]
+    + ["audit-zip", "audit-bulk", "audit-check", "audit-organize", "audit-settle-fix", "audit-form-fix"]
     + [f"audit-slot-{n}" for n in AUDIT_SLOTS]
     + [f"audit-none-{n}" for n in AUDIT_SLOTS]
     + [f"checklist-{t}-done" for t in CHECKLIST_TOPICS]

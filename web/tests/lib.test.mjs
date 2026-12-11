@@ -1287,3 +1287,105 @@ test("정산서 고쳐 받기: 공유 함수의 기준 칸을 고쳐도 따라 �
   assert.equal(none.blob, null);
   assert.equal(none.skipped.length, 1);
 });
+// ---------------------------------------------------------------- 감사 자료 양식 고쳐 받기 (12-11)
+import { applyEdits, fixedFormName, formBlocks, tableOrder } from "../src/lib/form-fix.ts";
+
+const C = (col, text, span = 1, rows = 1) => ({ col, span, rows, text });
+const FORM_DRAFT = () => ({
+  tables: [
+    {
+      kind: "overview", cols: 3, title: "", name: "", optional: "", section: "Ⅱ. 사업계획서 및 평가서", slots: {}, needs: [], rank: null,
+      rows: [[C(0, "시기"), C(1, "사업명"), C(2, "평가")], [C(0, "3.4~3.8"), C(1, "새내기 행사"), C(2, "4점")], [C(0, "4월"), C(1, "체육 대회"), C(2, "★★★☆☆")]],
+    },
+    {
+      kind: "detail", cols: 2, title: "", name: "체육대회", optional: "", section: "Ⅱ. 사업계획서 및 평가서", needs: ["사업내용"], rank: null,
+      slots: { 시기: [1, 1], 기획의도: [2, 1], 사업내용: [3, 1], 사업평가: [4, 1], 개선방향: [5, 1] },
+      // 이름 칸이 두 줄을 합친 표 — 아래 줄에는 그 칸이 없다
+      rows: [[C(0, "체육대회", 2)], [C(0, "시기"), C(1, "4.10")], [C(0, "기획의도"), C(1, "친목")], [C(0, "사업내용"), C(1, "진행")], [C(0, "사업평가", 1, 2), C(1, "좋음")], [C(1, "")]],
+    },
+    {
+      kind: "receipt", cols: 2, title: "1. 새내기행사", title_no: "1", title_name: "새내기행사", name: "", optional: "", section: "Ⅲ. 영수증철", slots: {}, needs: [], rank: null,
+      rows: [[C(0, "분류번호"), C(1, "지출 금액")], [C(0, "1"), C(1, "10,000")], [C(0, "3"), C(1, "5,000")]],
+    },
+    {
+      kind: "detail", cols: 2, title: "", name: "새내기 행사", optional: "form-detail-missing:3", section: "Ⅱ. 사업계획서 및 평가서", needs: ["기획의도", "사업내용", "사업평가", "개선방향"], rank: 0,
+      slots: { 시기: [1, 1], 기획의도: [2, 1], 사업내용: [3, 1], 사업평가: [4, 1], 개선방향: [5, 1] },
+      rows: [[C(0, "사업명"), C(1, "새내기 행사")], [C(0, "시기"), C(1, "")], [C(0, "기획의도"), C(1, "")], [C(0, "사업내용"), C(1, "")], [C(0, "사업평가"), C(1, "")], [C(0, "개선방향"), C(1, "")]],
+    },
+  ],
+  edits: [
+    { id: "m", code: "form-overview-month", title: "", detail: "", on: true, order: [], rank: null, changes: [{ table: 0, row: 1, col: 0, before: "3.4~3.8", after: "3월" }] },
+    { id: "r", code: "form-rating", title: "", detail: "", on: true, order: [], rank: null, changes: [{ table: 0, row: 1, col: 2, before: "4점", after: "★★★★☆" }] },
+    { id: "u", code: "form-detail-unknown", title: "", detail: "", on: false, order: [], rank: 1, changes: [{ table: 1, row: 0, col: 0, before: "체육대회", after: "체육 대회" }] },
+    { id: "form-detail-missing:3", code: "form-detail-missing", title: "", detail: "", on: true, order: [], rank: null, changes: [] },
+    { id: "o", code: "form-detail-order", title: "", detail: "", on: true, order: [3, 1], rank: null, changes: [] },
+    { id: "s", code: "receipt-seq", title: "", detail: "", on: true, order: [], rank: null, changes: [{ table: 2, row: 2, col: 0, before: "3", after: "2" }] },
+    { id: "t", code: "receipt-name", title: "", detail: "", on: true, order: [], rank: null, changes: [{ table: 2, row: -1, col: 1, before: "새내기행사", after: "새내기 행사" }] },
+    { id: "n", code: "receipt-number", title: "", detail: "", on: false, order: [], rank: null, changes: [{ table: 2, row: -1, col: 0, before: "1", after: "2" }] },
+  ],
+});
+
+test("양식 고쳐 받기: 고른 칸만 바꾸고, 읽었을 때와 다른 칸은 건너뛰며, 채운 글은 그 칸에 넣는다", () => {
+  const d = FORM_DRAFT();
+  const all = new Set(d.edits.map((e) => e.id));
+  const t = applyEdits(d, all, { 1: { 사업내용: "  운동장에서 학과 대항 경기를 했다.  ", 개선방향: "   " } });
+  assert.equal(t[0].rows[1][0].text, "3월");
+  assert.equal(t[0].rows[1][2].text, "★★★★☆");
+  assert.equal(t[1].rows[0][0].text, "체육 대회");
+  assert.equal(t[2].rows[2][0].text, "2");
+  assert.equal(t[2].title, "2. 새내기 행사"); // 사업번호와 사업명을 따로 고쳐 함께 반영
+  assert.equal(t[1].rows[3][1].text, "운동장에서 학과 대항 경기를 했다."); // 앞뒤 공백 정리
+  assert.equal(d.tables[0].rows[1][0].text, "3.4~3.8"); // 원본 초안은 그대로
+  // 고르지 않은 고치기는 안 바뀌고, before가 다르면 건너뛴다
+  const none = applyEdits(d, new Set(["m"]));
+  assert.equal(none[0].rows[1][2].text, "4점");
+  d.edits[0].changes[0].before = "다른 값";
+  assert.equal(applyEdits(d, new Set(["m"]))[0].rows[1][0].text, "3.4~3.8");
+});
+
+test("양식 고쳐 받기 리뷰 반영: 영수증철 제목의 번호·이름은 고른 것만 바뀌고, 지운 칸은 비운다", () => {
+  const d = FORM_DRAFT();
+  assert.equal(applyEdits(d, new Set(["n"]))[2].title, "2. 새내기행사"); // 번호만 — 이름은 그대로
+  assert.equal(applyEdits(d, new Set(["t"]))[2].title, "1. 새내기 행사");
+  assert.equal(applyEdits(d, new Set())[2].title, "1. 새내기행사"); // 안 고르면 원래 제목 그대로
+  const raw = FORM_DRAFT();
+  Object.assign(raw.tables[2], { title: "■ 새내기행사", title_no: "", title_name: "" });
+  assert.equal(applyEdits(raw, new Set())[2].title, "■ 새내기행사"); // 번호 없는 제목도 남긴다
+  assert.equal(applyEdits(d, new Set(), { 1: { 사업내용: "" } })[1].rows[3][1].text, ""); // 지운 칸
+});
+
+test("양식 고쳐 받기: 빈 세부 표는 고를 때만, 순서 고치기는 고른 이름 고치기의 차례까지 반영한다", () => {
+  const d = FORM_DRAFT();
+  // 기본 선택: 빈 표(차례 0)가 앞, 이름을 안 고친 표(차례 모름)는 뒤
+  assert.deepEqual(tableOrder(d, new Set(["form-detail-missing:3", "o"])), [0, 3, 1, 2]);
+  // 순서 고치기를 안 고르면 원래 세부 표 뒤에 빈 표를 붙인다
+  assert.deepEqual(tableOrder(d, new Set(["form-detail-missing:3"])), [0, 1, 3, 2]);
+  // 빈 표를 안 고르면 빠진다
+  assert.deepEqual(tableOrder(d, new Set(["o"])), [0, 1, 2]);
+  // 이름을 고치면(차례 1) 그 차례로
+  d.tables[3].rank = 2;
+  assert.deepEqual(tableOrder(d, new Set(["form-detail-missing:3", "o", "u"])), [0, 1, 3, 2]);
+});
+
+test("양식 고쳐 받기: 장 제목·두 갈래 제목·영수증철 제목을 넣고, 세로 병합은 Word에서 합친 칸이 된다", async () => {
+  const d = FORM_DRAFT();
+  const blocks = formBlocks(d, new Set(d.edits.filter((e) => e.on).map((e) => e.id)), { 3: { 사업내용: "적은 글" } });
+  const heads = blocks.filter((b) => b.t === "heading" || b.t === "subheading" || b.t === "para").map((b) => b.text);
+  assert.deepEqual(heads, ["Ⅱ. 사업계획서 및 평가서", "1. 전체 사업계획서 및 평가서", "2. 세부 사업계획서 및 평가서", "Ⅲ. 영수증철", "1. 새내기 행사"]);
+  const tables = blocks.filter((b) => b.t === "table");
+  assert.equal(tables.length, 4);
+  assert.deepEqual(tables[1].widths, [18, 82]);
+  assert.ok(tables[1].rows[3][1].text === "적은 글"); // 빈 표(차례 0)가 첫 세부 표
+  const merged = tables[2].rows[4][0];
+  assert.equal(merged.rowSpan, 2);
+  assert.deepEqual(tables[2].rows[5].map((c) => c.col), [1]); // 아래 줄은 합친 칸 없이 1열부터
+  const { blocksToDocument } = await import("../src/lib/office/docx.ts");
+  const { Packer } = await import("docx");
+  const JSZip = (await import("jszip")).default;
+  const xml = await (await JSZip.loadAsync(await Packer.toBuffer(blocksToDocument(blocks)))).file("word/document.xml").async("string");
+  assert.match(xml, /<w:vMerge w:val="restart"\/>/);
+  assert.match(xml, /<w:vMerge w:val="continue"\/>/);
+  assert.match(xml, /★★★★☆/);
+  assert.equal(fixedFormName("감사/1) 사업계획서/양식.hwp"), "양식 (고침).docx");
+  assert.equal(fixedFormName("양식.HWPX"), "양식 (고침).docx");
+});

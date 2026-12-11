@@ -34,6 +34,7 @@ const TOOL_LABELS: Record<string, [Menu | "", string]> = {
   "review-audit-card": ["audit", "거래내역"],
   "review-audit-receipt": ["audit", "영수증 금액"],
   "review-audit-content": ["audit", "내용 점검"],
+  "review-audit-draft": ["audit", "칸 초안"],
   "review-audit-cross": ["audit", "대조"],
 };
 
@@ -56,6 +57,7 @@ const ACTIONS: Record<string, string> = {
   "audit-check": "자료 점검",
   "audit-organize": "영수증 자동 정리",
   "audit-settle-fix": "정산서 고쳐 받기",
+  "audit-form-fix": "양식 고친 Word 받기",
   "checklist-consent-copy": "동의 문구 복사",
 };
 
