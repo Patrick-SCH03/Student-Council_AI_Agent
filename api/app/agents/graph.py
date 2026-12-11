@@ -101,6 +101,59 @@ def _cited(citations: list[Citation], hits: list[dict]) -> list[Citation]:
     ]
 
 
+# 감사보고서 이름은 모두 학기('24-1')로 시작한다. 규정 문서 이름은 숫자로 시작하지 않는다.
+_AUDIT_NAME = re.compile(r"「(\d{2}-\d[^」\n]{1,60})」")
+
+
+def _display_name(source_file: str) -> str:
+    return re.sub(r"\.pdf$", "", source_file, flags=re.IGNORECASE).replace("_", " ")
+
+
+def _fix_audit_names(markdown: str, shown: list[dict], cited: list[Citation], history: list[dict]) -> str:
+    """답변이 이번에 보여 준 적 없는 감사보고서 이름을 대면 바로잡는다.
+
+    운영 답변 698건(2026-12-11) 중 보고서 이름 56개의 5개가 근거에 없는 이름이었고, 그중 3개는 프롬프트의 형식 예시
+    「26-1 문과대학 정기감사 보고서」를 그대로 옮긴 것이었다(근거는 24-1 중앙 보고서). 인용한 감사 문서가 하나뿐이면
+    그 이름으로, 아니면 '감사보고서'로 바꾼다. 앞 대화의 답에 있던 이름은 그대로 둔다(이어지는 질문이 다시 말할 수 있다).
+    """
+    known = {_name_key(h["source_file"]) for h in shown}
+    earlier = _name_key(" ".join(h.get("answer") or "" for h in history))
+    shown_audit = {_display_name(h["source_file"]) for h in shown if _AUDIT_NAME.fullmatch(f"「{_display_name(h['source_file'])}」")}
+    audit_cited = {c.source_file for c in cited if _AUDIT_NAME.fullmatch(f"「{_display_name(c.source_file)}」")}
+    only = _display_name(next(iter(audit_cited))) if len(audit_cited) == 1 else None
+
+    def repl(m: re.Match) -> str:
+        name = m.group(1)
+        if not _AUDIT_KIND.search(name):  # '「26-1 새내기 배움터 사업안」' 같은 감사 문서 밖 이름은 건드리지 않는다
+            return m.group(0)
+        if _name_key(name) in known or _name_key(name) in earlier:
+            return f"「{name.replace('_', ' ')}」"  # 파일 이름의 밑줄은 STYLE_RULE대로 뺀다
+        # 보여 준 보고서를 조금 다르게 적었으면('24-2학기 중앙운영위원회 …') 학기·기구가 맞는 그 보고서로 돌린다.
+        term, org = _term_org(name)
+        same = [s for s in shown_audit if _term_org(s)[0] == term and _org_match(org, _term_org(s)[1])]
+        if len(same) == 1:
+            return f"「{same[0]}」"
+        if any(_term_org(s)[0] == term for s in shown_audit):
+            return "감사보고서"  # 그 학기 보고서는 보여 줬지만 기구가 안 맞거나 여럿 — 다른 보고서 이름으로 굳히지 않는다
+        return f"「{only}」" if only else "감사보고서"
+
+    return _AUDIT_NAME.sub(repl, markdown)
+
+
+_AUDIT_KIND = re.compile(r"감사|보고서|공고")
+
+
+def _term_org(name: str) -> tuple[str, str]:
+    """'24-2학기 중앙운영위원회 정기감사 보고서' → ('24-2', '중앙운영위원회')."""
+    term = name[:4]
+    rest = re.sub(r"^학기", "", name[4:].lstrip("_ ")).lstrip("_ ")
+    return term, re.split(r"[\s_]", rest, maxsplit=1)[0]
+
+
+def _org_match(a: str, b: str) -> bool:
+    return bool(a and b) and (a.startswith(b) or b.startswith(a))
+
+
 # 인용문(snippet)은 원문 복사가 아니라 에이전트가 실명 금지 규칙 아래에서 쓴다.
 # 번호 인용으로 출력 토큰을 아끼는 방안을 시도했으나, 코드가 원문을 그대로 옮기면
 # 감사보고서 곳곳(명단·의결 의견·서명)의 실명이 근거 패널에 노출된다 — 평가셋
@@ -443,6 +496,11 @@ async def coordinator_node(state: AgentState) -> AgentState:
         auditor_reasoning=_plain(auditor.reasoning) if auditor else "-",
         auditor_recommendation=_plain(auditor.recommendation) if auditor else "-",
     )
+    shown = state.get("reg_hits", []) + state.get("audit_brief", []) + state.get("audit_full", [])
+
+    def finish(text: str) -> str:
+        return polish(_fix_audit_names(text, shown, state.get("citations") or [], state.get("history") or []))
+
     try:
         markdown = await claude_agents.coordinate(prompts.COORDINATOR_SYSTEM, user_prompt)
     except claude_agents.StreamStarted as e:
@@ -451,9 +509,9 @@ async def coordinator_node(state: AgentState) -> AgentState:
         print(f"Claude 종합 조정이 중간에 끊김: {brief(e)}")
         # 후속 질문 블록 도중에 끊기면 닫는 태그가 없어 화면이 안내문까지 잘라 버린다 — 블록 앞에서 자른다
         body = e.partial.split("<followups>")[0].rstrip()
-        return {"final_markdown": polish(body) + PARTIAL_ANSWER_NOTICE, "partial": True}
+        return {"final_markdown": finish(body) + PARTIAL_ANSWER_NOTICE, "partial": True}
     # 스트리밍으로 이미 나간 글은 화면이 끝날 때 이 글로 바꿔 끼운다(parts.tsx) — 캐시·기록도 이 글
-    return {"final_markdown": polish(markdown)}
+    return {"final_markdown": finish(markdown)}
 
 
 PARTIAL_ANSWER_NOTICE = (

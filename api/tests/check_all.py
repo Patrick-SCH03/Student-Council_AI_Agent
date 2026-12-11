@@ -5167,6 +5167,93 @@ def _():
         assert top[0]["source_file"] == "24-2_중앙_정기감사_보고서.pdf", top
 
 
+@case("규정 용어 확장(2026-12 운영 질문): 과학생회·과회장 → '전공'(그 낱말만)·학생회장단, 집행부 임원 → 집행기구, 회장 연임 → 중임")
+def _():
+    from app.rag.store import _expand_terms
+
+    vocab = {"전공", "전공선관위", "전공선거관리위원회", "학생회장단", "학생회장단의", "집행기구", "집행기구의",
+             "연임", "중임까지만", "해양과학과"}
+    assert _expand_terms("과학생회 직무대행 규정에 대해서 알려줘", vocab) == {"전공"}
+    assert _expand_terms("우리 과 학생회장이 사퇴하면?", vocab) >= {"전공", "학생회장단", "학생회장단의"}
+    assert _expand_terms("과회장 연임 가능해?", vocab) == {"전공", "학생회장단", "학생회장단의", "연임", "중임까지만"}
+    assert _expand_terms("학생회장은 집행부의 임원이 아니야?", vocab) == {"집행기구", "집행기구의"}
+    assert _expand_terms("집행부 임원 범위가 어떻게 돼?", vocab) == {"집행기구", "집행기구의"}
+    # 학과 이름 끝의 '과'·선관위 집행부·회장 선거는 넓히지 않는다
+    for q in ("해양과학과 학생회 예산 초과 처분", "물리학과 학생회장 직무대행", "중앙선관위 집행부는 누가 지휘해?",
+              "학생회장 선거 일정은?", "교과회의 일정", "학생회장 재선거는 언제 하나요?", "부회장 재선출 방법",
+              "회칙 제3과 학생회", "1과 회장", "과 학생회비 납부"):
+        assert _expand_terms(q, vocab) == set(), (q, _expand_terms(q, vocab))
+
+
+@case("감사보고서 이름 바로잡기: 이번에 보여 준 적 없는 「NN-N … 보고서」는 인용한 감사 문서가 하나면 그 이름, 아니면 '감사보고서'로 — 보여 준 이름·앞 대화의 이름·규정 이름은 그대로")
+def _():
+    from app.agents import graph as gr
+    from app.agents.schemas import Citation
+
+    shown = [{"source_file": "24-1_중앙_정기감사_보고서.pdf"}, {"source_file": "재정·회계 세칙.pdf"}]
+    one = [Citation(source_file="24-1_중앙_정기감사_보고서.pdf", snippet="s"), Citation(source_file="재정·회계 세칙.pdf", snippet="s")]
+    md = "- 「26-1 문과대학 정기감사 보고서」: 예산집행정지 7일\n- 「재정·회계 세칙」 제30조: …"
+    assert gr._fix_audit_names(md, shown, one, []) == \
+        "- 「24-1 중앙 정기감사 보고서」: 예산집행정지 7일\n- 「재정·회계 세칙」 제30조: …"
+    two = one + [Citation(source_file="24-2_중앙_정기감사_보고서.pdf", snippet="s")]
+    assert gr._fix_audit_names(md, shown, two, []).startswith("- 감사보고서: 예산집행정지 7일")
+    ok = "- 「24-1 중앙 정기감사 보고서」: 견책"
+    assert gr._fix_audit_names(ok, shown, two, []) == ok
+    assert gr._fix_audit_names(md, shown, two, [{"question": "q", "answer": "「26-1 문과대학 정기감사 보고서」에 따르면"}]) == md
+    # 앞 대화의 이름은 밑줄 표기여도 같은 이름
+    assert gr._fix_audit_names(md, shown, two, [{"question": "q", "answer": "「26-1_문과대학_정기감사_보고서」"}]) == md
+    # 감사 문서가 아닌 학기 이름은 그대로
+    plan = "사업안 「26-1 새내기 배움터 사업안」을 제출"
+    assert gr._fix_audit_names(plan, shown, one, []) == plan
+    # 보여 준 보고서를 조금 다르게 적으면 학기·기구가 맞는 그 보고서로 — 인용한 다른 보고서로 굳히지 않는다
+    both = shown + [{"source_file": "24-2_중앙_정기감사_보고서.pdf"}]
+    for alt in ("「24-2 중앙운영위원회 정기감사 보고서」", "「24-2학기 중앙 정기감사 보고서」", "「24-2 중앙 정기감사」"):
+        assert gr._fix_audit_names(alt + "에서 견책", both, one, []) == "「24-2 중앙 정기감사 보고서」에서 견책", alt
+    # 보여 준 이름을 파일 이름 그대로(밑줄) 적으면 밑줄만 뺀다
+    assert gr._fix_audit_names("「24-1_중앙_정기감사_보고서」", shown, one, []) == "「24-1 중앙 정기감사 보고서」"
+    # 보여 준 학기인데 기구가 안 맞으면 '감사보고서'
+    assert gr._fix_audit_names("「24-1 문과대학 정기감사 보고서」", both, one, []) == "감사보고서"
+
+
+@case("답변 형식 안전망: 절차 질문의 '처분 내역: 해당 없음' 섹션은 지우고(기록 조회의 '찾지 못했습니다'는 남김), 본문 끝 '### 후속 질문' 목록·빈 '후속 질문:' 줄은 후속 질문으로 옮긴다")
+def _():
+    from app.agents.polish import polish
+    from app.main import _extract_followups
+
+    md = "### 결론\n가능합니다.\n\n### 처분 내역\n해당 없음\n\n### 근거 조항\n- 「가 세칙」 제1조: …"
+    assert polish(md) == "### 결론\n가능합니다.\n\n### 근거 조항\n- 「가 세칙」 제1조: …", polish(md)
+    meta = "### 결론\n가능합니다.\n\n### 처분 내역\n- 이번 질문은 특정 행위에 대한 평가가 아니므로 처분 내역은 없습니다.\n\n### 근거 조항\n- …"
+    assert "처분 내역" not in polish(meta), polish(meta)
+    for keep in ("### 처분 내역\n- 확인한 감사보고서에서는 이 기구의 처분 기록을 찾지 못했습니다.",
+                 "### 처분 내역\n- 해양과학과 학생회: 견책\n- 해당 없음",
+                 "### 처분 내역\n- 이 기구는 해당 학기 감사 대상이 아니어서 처분 기록이 없습니다.",
+                 "### 처분 내역\n- 24-1 중앙: 고의가 아니므로 견책보다 무거운 처분은 없습니다."):
+        assert polish(keep) == keep, polish(keep)
+    assert "처분 내역" not in polish("### 결론\n됩니다.\n\n## 처분 내역\n- 해당 사항 없습니다.\n")
+    import time
+
+    # 긴 줄에서도 금방 끝난다(겹치는 무한 반복이 이어지면 16,000자에 44초가 걸렸다)
+    t0 = time.perf_counter()
+    polish("### 처분 내역\n" + "-" * 8000 + "아니므로" * 2000)
+    polish("### 처분 내역\n" + "질문" * 3000 + "아니므로" * 3000)
+    _extract_followups("본문\n" + "\n후속 질문\n- a" * 8000 + "\n" + " " * 20000 + "후속 질문" + " " * 20000)
+    assert time.perf_counter() - t0 < 1.0, time.perf_counter() - t0
+
+    body = "### 결론\n됩니다.\n\n### 해야 할 일\n1. 하시기 바랍니다."
+    assert _extract_followups(body + "\n\n### 후속 질문\n- 가요?\n- 나요?\n") == (body, ["가요?", "나요?"])
+    assert _extract_followups(body + "\n\n후속 질문:\n<followups>\n- 다요?\n</followups>") == (body, ["다요?"])
+    assert _extract_followups(body + "\n\n**후속 질문**\n") == (body, [])
+    assert _extract_followups(body + "\n<followups>\n- 라요?\n</followups>") == (body, ["라요?"])
+    assert _extract_followups(body + "\n\n**후속 질문:**\n- 가요?\n") == (body, ["가요?"])
+    assert _extract_followups(body + "\n\n후속 질문을 확인해 주세요.\n<followups>\n- 가요?\n</followups>") == (body, ["가요?"])
+    assert _extract_followups(body + "\n\n### 후속 질문\n1. 가요?\n2. 나요?\n") == (body, ["가요?", "나요?"])
+    # 블록 안의 굵게·가로줄은 예전처럼 항목이 아니다('-'로 시작하는 줄만)
+    assert _extract_followups(body + "\n<followups>\n**참고**\n- 가요?\n</followups>") == (body, ["가요?"])
+    # 본문 가운데의 '후속 질문' 낱말·끝이 아닌 섹션은 그대로
+    mid = "### 결론\n후속 질문이 있으면 다시 물어 주세요.\n\n### 근거 조항\n- …"
+    assert _extract_followups(mid) == (mid, [])
+
+
 failed = [(n, why) for n, why in _results if why]
 print(f"\n{len(_results) - len(failed)}/{len(_results)} 통과")
 shutil.rmtree(_SCRATCH, ignore_errors=True)
