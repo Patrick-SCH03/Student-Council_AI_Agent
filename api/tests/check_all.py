@@ -4807,6 +4807,120 @@ def _():
     assert [t.title for t in d2.tables if t.kind == "receipt"] == ["", ""]  # 안내문은 제목으로 쓰지 않는다
 
 
+@case("정기감사 '고치는 방법': 양식·정산서 내용 점검만, 자료는 점검 때 받은 구조를 글로 펼쳐 쓰고, 화면과 같은 점검 목록 (12-11)")
+def _():
+    import re
+    from pathlib import Path
+
+    from app import auth
+    from app.auditkit.fix_text import FORM_CODES, SETTLE_CODES, MAX_TEXT, context_text, fix_kind
+    from app.auditkit.form import AuditForm, Detail, PlanRow
+    from app.auditkit.settle import BudgetRow, Settlement
+
+    src = (Path(__file__).resolve().parents[2] / "web" / "src" / "lib" / "auditkit-model.ts").read_text(encoding="utf-8")
+    block = re.search(r"FIX_CODES[^=]*= \{(.*?)\n\};", src, re.S).group(1)
+    form_web, settle_web = (re.findall(r'"([a-z\-]+)"', part) for part in block.split("settle:"))
+    assert set(form_web) == FORM_CODES and set(settle_web) == SETTLE_CODES
+    assert fix_kind("form-rating") == "form" and fix_kind("settle-diff") == "settle" and fix_kind("receipt-folder-name") is None
+
+    form = AuditForm(overview=[PlanRow(no=1, period="3.4~3.8", name="새내기 행사", schedule="", rating="4점")],
+                     details=[Detail(name="새내기 행사", period="26.03.04", fields={"기획의도": "친목", "사업내용": "", "사업평가": "", "개선방향": ""})])
+    text = context_text("form", form, None, "새내기 행사")
+    assert "3.4~3.8 | 새내기 행사 | - | 4점" in text and "사업내용: (빈칸)" in text
+    big = Settlement(title="정산", budget=[BudgetRow(fund="자치비", kind="지출", business=f"사업{i}", item="x" * 200, budget=i, row=i) for i in range(400)])
+    short = context_text("settle", None, big, "사업399 차액")
+    assert len(short) <= MAX_TEXT and "사업399" in short and short.startswith("[정산서]")  # 길면 지적에 나온 줄을 먼저 남긴다
+    assert context_text("settle", None, None, "") == ""
+
+    c = _https_client()
+    f = {"code": "form-rating", "level": "보완 필요", "title": "평가는 별 5개로", "detail": "", "basis": "", "where": "새내기 행사"}
+    body = {"finding": f, "others": [], "form": form.model_dump(), "settle": None}
+    assert c.post("/api/audit-kit/fix", json=body, headers=_ORIGIN).status_code == 401
+    with patch.object(auth, "_google_signing_key", lambda _t: _KEY.public_key()):
+        c.post("/api/auth/google", json={"credential": _make_token(sub="auditfix", email="auditfix@inha.edu")}, headers=_ORIGIN)
+    assert c.post("/api/audit-kit/fix", json=body).status_code == 403  # Origin 없음
+    r = c.post("/api/audit-kit/fix", json=body, headers=_ORIGIN)
+    assert r.status_code == 200 and r.json()["mock"] is True and r.json()["steps"], r.text
+    assert c.post("/api/audit-kit/fix", json={**body, "finding": {**f, "code": "receipt-folder-name"}}, headers=_ORIGIN).status_code == 422
+    assert c.post("/api/audit-kit/fix", json={**body, "form": None}, headers=_ORIGIN).status_code == 422  # 자료 없음
+    huge = {**body, "settle": {"title": "x", "budget": [{"budget": 10**16}]}, "finding": {**f, "code": "settle-diff"}}
+    assert c.post("/api/audit-kit/fix", json=huge, headers=_ORIGIN).status_code == 422
+    # 리뷰 12-11: 긴 지적 글(자료 고르기가 낱말 수만큼 돈다)·빈 정산서는 한도를 쓰기 전에 거절
+    assert c.post("/api/audit-kit/fix", json={**body, "finding": {**f, "title": "가나 " * 200}}, headers=_ORIGIN).status_code == 422
+    empty = {**body, "form": None, "settle": {"title": "정산"}, "finding": {**f, "code": "settle-diff"}}
+    assert c.post("/api/audit-kit/fix", json=empty, headers=_ORIGIN).status_code == 422
+
+
+@case("정기감사 '고치는 방법' 리뷰 반영: 지적한 행을 남기고, 학번을 가리고, 행 번호·날짜는 금액으로 안 받고, 서버 표시는 인용 안 함 (12-11)")
+def _():
+    import asyncio
+    import re
+    from pathlib import Path
+
+    from app.agents import claude_agents as ca
+    from app.auditkit import fix_text
+    from app.auditkit.fix_text import FORM_CODES, SETTLE_CODES, MAX_TEXT, context_text, numbers_text, server_made
+    from app.auditkit.settle import BudgetRow, Settlement, Txn
+    from app.review import prompts, service
+    from app.review.models import BudgetDoc, Finding
+
+    # 코드 목록은 양식·정산서 점검이 실제로 내는 코드이고, 자료끼리 대조(cross) 코드와 겹치지 않는다
+    root = Path(fix_text.__file__).parent
+    made = {name: set(re.findall(r'(?:_f\(|code=)"([a-z\-]+)"', (root / f"{name}.py").read_text(encoding="utf-8")))
+            for name in ("form", "settle", "cross")}
+    assert FORM_CODES <= made["form"], FORM_CODES - made["form"]
+    assert SETTLE_CODES <= made["settle"], SETTLE_CODES - made["settle"]
+    assert not (FORM_CODES | SETTLE_CODES) & made["cross"]
+
+    # 공통 낱말('자치비'·'지출')만 많은 큰 정산서에서도 지적한 905행이 남는다
+    budget = [BudgetRow(fund="자치비", kind="지출", business=f"행사{i}", item="물품 구입 " * 8, budget=10000 + i, row=i + 5) for i in range(1000)]
+    txns = [Txn(fund="자치비", kind="출금", date="2026-03-04", business=f"행사{i % 50}", item="간식", amount=5000, row=i + 2000) for i in range(2000)]
+    big = Settlement(title="정산", budget=budget, txns=txns)
+    text = context_text("settle", None, big, "차액이 맞지 않아요 자치비 지출 행사900 (905행)")
+    assert len(text) <= MAX_TEXT and "\n905행 | 자치비 | 지출 | 행사900" in text, text[:300]
+
+    # 거래 항목의 학번은 가리고 금액은 그대로
+    s = Settlement(title="정산", txns=[Txn(kind="출금", item="환급 12201234", amount=12_300_000, row=3)])
+    t = context_text("settle", None, s, "")
+    assert "12201234" not in t and "12,300,000원" in t, t
+
+    # 행 번호·날짜는 금액 허용 집합에서 빠지고, 고쳐 쓴 글의 날짜는 그대로 통과
+    assert "250" not in numbers_text("250행 | 자치비") and "2026" not in numbers_text("2026.3.4")
+    assert server_made("250행 | 자치비") and server_made("사업내용: (빈칸)") and not server_made("새내기 행사")
+
+    async def fake(system, user, schema, **kw):
+        assert system == prompts.AUDIT_FIX_SYSTEM
+        return service._Fix(quote="", revised="2026년 4월 3일", steps=["차액 칸을 250원으로 고쳐요.", "시기 칸을 2026년 4월 3일로 적어요."])
+
+    doc = "[정산서] 제목: 정산\n250행 | 자치비 | 지출 | 사업 | 2026.3.4"
+    finding = Finding(code="settle-diff", level="보완 필요", title="차액이 맞지 않아요", where="250행")
+    with patch.object(service, "MOCK_MODE", False), patch.object(ca, "structured", fake):
+        out, _ = asyncio.run(service.fix(finding, BudgetDoc(title=""), doc, system=prompts.AUDIT_FIX_SYSTEM, numbers=numbers_text))
+    assert out.revised == "2026년 4월 3일" and out.steps == ["시기 칸을 2026년 4월 3일로 적어요."], out
+
+    # 재검토 N1: 연도만 쓴 할 일은 남는다(금액 '2026원'은 여전히 막힘)
+    async def year(system, user, schema, **kw):
+        return service._Fix(steps=["7행의 연 칸을 2026으로 고쳐요.", "날짜를 2026년으로 바꿔요.", "금액을 2026원으로 고쳐요."])
+
+    doc = "[사업별 회계(거래)] 행 | 날짜\n7행 | 2019-03-04\n8행 | 2026-03-05"
+    with patch.object(service, "MOCK_MODE", False), patch.object(ca, "structured", year):
+        out, _ = asyncio.run(service.fix(Finding(code="settle-txn-year", level="보완 필요", title="연도가 달라요", where="7행"),
+                                         BudgetDoc(title=""), doc, system=prompts.AUDIT_FIX_SYSTEM, numbers=numbers_text))
+    assert out.steps == ["7행의 연 칸을 2026으로 고쳐요.", "날짜를 2026년으로 바꿔요."], out.steps
+    # N3: 금액 숫자는 자르지 않는다 / N5: 사용자 원문의 '|'·'['·'12행사'는 서버 표시가 아니다
+    assert "150000" in numbers_text("150000 월 회비 | 1500/30명") and "1500" in numbers_text("1500/30명")
+    assert not server_made("간식|음료") and not server_made("[1차] 간식") and not server_made("12행사")
+
+    # N2: 한 낱말 사업명도 그 세부 표 묶음을 통째로 남긴다
+    from app.auditkit.form import AuditForm, Detail
+    details = [Detail(name=f"간식행{i}" if i != 25 else "졸업여행", period=f"3월 {i}일",
+                      fields={"기획의도": "친목 " * 40, "사업내용": "준비 " * 60, "사업평가": "좋음 " * 40, "개선방향": "보완 " * 40})
+               for i in range(40)]
+    text = context_text("form", AuditForm(details=details), None, "‘졸업여행’의 사업내용이 짧아요 졸업여행")
+    block = text.split("[세부 사업계획서 및 평가서: 졸업여행]")[1].split("\n[")[0]
+    assert len(text) <= MAX_TEXT and "시기: 3월 25일" in block and "개선방향:" in block, block[:200]
+
+
 @case("정기감사 리뷰 반영(12-03): 큰 입력에도 빨리 끝나고, 통장식 내역·엑셀 날짜로 바뀐 번호·합계 줄·워드 세로 병합·한글 안쪽 표를 바르게 읽는다")
 def _():
     import time

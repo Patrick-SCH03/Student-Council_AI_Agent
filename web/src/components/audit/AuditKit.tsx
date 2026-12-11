@@ -9,6 +9,7 @@ import { useMemo, useRef, useState } from "react";
 
 import { Spinner } from "@/components/chat/parts";
 import ReceiptOrganizer from "@/components/audit/ReceiptOrganizer";
+import { FixBox, type FixFn } from "@/components/review/Report";
 import FormFixer from "@/components/audit/FormFixer";
 import SettleFixer from "@/components/audit/SettleFixer";
 import { nameWarnings } from "@/lib/audit";
@@ -35,6 +36,8 @@ import {
   emptySlots,
   extOf,
   findUnits,
+  fixFinding,
+  fixKind,
   intoSlot,
   mergeCards,
   readKitFile,
@@ -137,18 +140,32 @@ const TONE: Record<Level, string> = {
   "확인 필요": "bg-slate-500",
 };
 
-function FindingList({ list }: { list: KitFinding[] }) {
+// 지적마다 고정 key — 순번 key는 대조 결과가 늦게 들어와 순서가 밀리면 받아 둔 '고치는 방법'이 다른 지적 아래로 옮겨 간다
+const keys = new WeakMap<object, number>();
+let nextKey = 0;
+const keyOf = (f: object) => {
+  let k = keys.get(f);
+  if (k === undefined) keys.set(f, (k = ++nextKey));
+  return k;
+};
+
+/** onFix: 고치는 방법을 만들 수 있는 점검만 함수를 돌려준다(양식·정산서 내용 점검) */
+function FindingList({ list, onFix }: { list: KitFinding[]; onFix?: (f: KitFinding) => FixFn | undefined }) {
   if (!list.length) return null;
   return (
     <ul className="mt-2 space-y-1.5">
-      {list.map((f, i) => (
-        <li key={`${f.code}-${i}`} className="rounded-xl bg-slate-50 px-3 py-2 text-[13px]">
+      {list.map((f) => (
+        <li key={keyOf(f)} className="rounded-xl bg-slate-50 px-3 py-2 text-[13px]">
           <p className="flex items-start gap-2">
             <span className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold text-white ${TONE[f.level]}`}>{f.level}</span>
             <span className="font-semibold text-slate-900">{f.title}</span>
           </p>
           {f.detail && <p className="mt-1 whitespace-pre-line leading-relaxed text-slate-600">{f.detail}</p>}
           {f.where && <p className="mt-0.5 text-[12px] text-slate-400">{f.where}</p>}
+          {(() => {
+            const fn = onFix?.(f);
+            return fn ? <FixBox f={f} onFix={fn} /> : null;
+          })()}
         </li>
       ))}
     </ul>
@@ -291,6 +308,19 @@ export default function AuditKit() {
     [list],
   );
   const all = useMemo(() => [...structure.findings, ...names, ...server, ...cross], [structure, names, server, cross]);
+  // '고치는 방법': 양식·정산서 내용 점검만 — 점검 때 받은 구조를 그대로 보낸다(파일·파일 이름은 안 보냄)
+  const fixOf = (f: KitFinding): FixFn | undefined => {
+    const kind = fixKind(f.code);
+    if (!kind || !server.includes(f) || !(kind === "form" ? form : settle)) return undefined;
+    const plain = (x: KitFinding) => ({ code: x.code, level: x.level, title: x.title, detail: x.detail, basis: x.basis, where: x.where });
+    return () =>
+      fixFinding({
+        finding: plain(f),
+        others: server.filter((o) => o !== f && fixKind(o.code) === kind).slice(0, 30).map(plain),
+        form: kind === "form" ? form : null,
+        settle: kind === "settle" ? settle : null,
+      });
+  };
   const grouped = useMemo(() => byFolder(all), [all]);
   const empty = emptySlots(list);
   const filled = list.filter((s) => s.files.length).length;
@@ -613,7 +643,7 @@ export default function AuditKit() {
             ))}
           </ul>
         )}
-        <FindingList list={grouped.get(null) ?? []} />
+        <FindingList list={grouped.get(null) ?? []} onFix={fixOf} />
         <details className="mt-3">
           <summary className="cursor-pointer text-[13px] font-semibold text-slate-700">정리해 둔 zip·폴더를 한 번에 넣기</summary>
           <DropArea
@@ -696,7 +726,7 @@ export default function AuditKit() {
                   )
                 }
               >
-                <FindingList list={found} />
+                <FindingList list={found} onFix={fixOf} />
                 {no === settleNo && fixes.length > 0 && structure.settleFile && (
                   <SettleFixer fixes={fixes} file={structure.settleFile} read={(path) => read(path)} busy={busy} />
                 )}

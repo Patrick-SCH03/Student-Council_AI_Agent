@@ -24,7 +24,7 @@ export type FixFn = (f: Finding) => Promise<Fix>;
 type FixState = { name: "idle" } | { name: "loading" } | { name: "done"; fix: Fix } | { name: "error"; message: string };
 
 /** '고치는 방법': 누르면 AI가 고칠 원문 구절과 고쳐 쓴 글, 할 일을 보여 준다. 숫자는 서버가 점검 결과·문서에 있는 것만 남긴다 */
-function FixBox({ f, onFix }: { f: Finding; onFix: FixFn }) {
+export function FixBox({ f, onFix }: { f: Finding; onFix: FixFn }) {
   const [state, setState] = useState<FixState>({ name: "idle" });
   const [copied, copyText] = useCopy();
   const load = async () => {
