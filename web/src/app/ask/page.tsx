@@ -380,7 +380,7 @@ export default function AskPage() {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             aria-label="질문 입력"
-            placeholder="학생회 규정·재정·감사에 대해 물어보세요"
+            placeholder="무엇이 궁금하세요?"
             maxLength={1000}
             className={INPUT_FIELD}
           />
