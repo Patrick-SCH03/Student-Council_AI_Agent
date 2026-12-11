@@ -9,6 +9,7 @@ import { useMemo, useRef, useState } from "react";
 
 import { Spinner } from "@/components/chat/parts";
 import ReceiptOrganizer from "@/components/audit/ReceiptOrganizer";
+import SettleFixer from "@/components/audit/SettleFixer";
 import { nameWarnings } from "@/lib/audit";
 import {
   type AuditForm,
@@ -19,6 +20,7 @@ import {
   MAX_PICK_FILES,
   MAX_SUBMISSION_BYTES,
   type Receipt,
+  type CellFix,
   type Settlement,
   type Slot,
   type SlotFile,
@@ -260,6 +262,7 @@ export default function AuditKit() {
   const [zipError, setZipError] = useState("");
   const [form, setForm] = useState<AuditForm | null>(null);
   const [settle, setSettle] = useState<Settlement | null>(null);
+  const [fixes, setFixes] = useState<CellFix[]>([]); // 정산서에서 고칠 칸 (답이 정해진 것만)
   const [card, setCard] = useState<CardLog | null>(null);
   const [server, setServer] = useState<KitFinding[]>([]);
   const [cross, setCross] = useState<KitFinding[]>([]);
@@ -298,6 +301,7 @@ export default function AuditKit() {
     setSteps([]);
     setForm(null);
     setSettle(null);
+    setFixes([]);
     setCard(null);
     setServer([]);
     setCross([]);
@@ -413,6 +417,7 @@ export default function AuditKit() {
     const msg = (e: unknown) => (e instanceof Error ? e.message : "실패했어요.");
     let f: AuditForm | null = null;
     let s: Settlement | null = null;
+    let fx: CellFix[] = [];
     let c: CardLog | null = null;
     const found: KitFinding[] = [];
     try {
@@ -435,6 +440,7 @@ export default function AuditKit() {
         try {
           const out = await readKitFile("settle", extOf(file.rel), await blob(file), ctrl.signal);
           s = out.settle ?? null;
+          fx = out.fixes ?? [];
           found.push(...tag(out.findings, roleNo(KIT, "settle")));
           mark("settle", "done", `${short(file)} · 거래 ${s?.txns.length ?? 0}줄`);
         } catch (e) {
@@ -463,6 +469,7 @@ export default function AuditKit() {
       if (!alive()) return;
       setForm(f);
       setSettle(s);
+      setFixes(fx);
       setCard(c);
       setServer(found);
       if (f?.details.some((d) => (d.fields["사업내용"] ?? "").trim())) {
@@ -546,6 +553,7 @@ export default function AuditKit() {
   const tried = photoIds.filter((id) => ocr[id]).length;
   const planNo = roleNo(KIT, "plan");
   const receiptsNo = roleNo(KIT, "receipts");
+  const settleNo = roleNo(KIT, "settle");
   const done = steps.length > 0 && !running;
   const STEP_MARK: Record<StepState, string> = { wait: "기다림", done: "끝남", skip: "건너뜀", error: "실패", run: "읽는 중" };
 
@@ -682,6 +690,9 @@ export default function AuditKit() {
                 }
               >
                 <FindingList list={found} />
+                {no === settleNo && fixes.length > 0 && structure.settleFile && (
+                  <SettleFixer fixes={fixes} file={structure.settleFile} read={(path) => read(path)} busy={busy} />
+                )}
                 {no === receiptsNo && s.files.length > 0 && (
                   <ReceiptOrganizer
                     part={s}

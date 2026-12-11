@@ -1153,3 +1153,137 @@ test("영수증 정리: 빈 분류번호는 안 쓴 번호, 999 넘는 번호는
   const noExt = planMoves({ files: [rf("1-2", "n")], dirs: [], none: false }, PLAN, BOOKS);
   assert.equal(noExt[0].to, "1 여론조사/1-2");
 });
+
+import { applyFixes, evaluate, fixedName, fixedWorkbook, same } from "../src/lib/settle-fix.ts";
+
+test("정산서 고쳐 받기: 고친 칸을 따라 계산되는 함수 결과를 새로 맞추고, 계산 못 하는 함수는 결과를 비운다", async () => {
+  const v = { A1: 10, B1: 4, C1: 2 };
+  const num = (a) => v[a] ?? 0;
+  assert.equal(evaluate("A1-B1", num), 6);
+  assert.equal(evaluate("SUM(A1:C1)*2", num), 32);
+  assert.equal(evaluate("$A$1-(B1+C1)/2", num), 7);
+  assert.equal(evaluate("IF(A1>1,1,0)", num), null);
+  assert.equal(evaluate("SUMIF(A1:A3,\"x\",B1:B3)", num), null);
+  const ExcelJS = (await import("exceljs")).default;
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("예산안 수입지출");
+  ws.addRow(["구분", "사업명", "항목", "예산안", "수입금", "지출금", "차액", "합계"]);
+  ws.addRow(["지출", "A", "x", 100, null, 60, { formula: "D2-F2", result: 40 }]);
+  ws.addRow([null, "B", "y", 200, null, 50, { formula: "D3-F3", result: 150 }]);
+  ws.addRow(["계", null, null, null, null, null, null, { formula: "SUM(F2:F3)", result: 110 }]);
+  ws.addRow([null, null, null, null, null, null, null, { formula: "SUMIF(B:B,\"A\",F:F)", result: 60 }]);
+  const other = wb.addWorksheet("요약");
+  other.addRow([{ formula: "'예산안 수입지출'!H4", result: 110 }, { formula: "1+1", result: 2 }]);
+  const r = applyFixes(wb, [FIX({ code: "settle-business-sum", row: 2, col: 6, cell: "F2", old: 60, value: 70, formula: "" })]);
+  assert.equal(r.done.length, 1);
+  assert.equal(ws.getCell("G2").value.result, 30); // 100 - 70
+  assert.equal(ws.getCell("G3").value.result, 150); // 그대로
+  assert.equal(ws.getCell("H4").value.result, 120); // 70 + 50
+  assert.equal(ws.getCell("H5").value.result, undefined); // 열 통째 SUMIF — 비움
+  assert.equal(other.getCell("A1").value.result, undefined); // 고친 시트를 가리킴 — 비움
+  assert.equal(other.getCell("B1").value.result, 2); // 상관없는 함수는 그대로
+});
+
+test("정산서 고쳐 받기: 글자·비운 결과에 기대는 함수는 계산하지 않고, 배열 함수 표시와 함께 쓰는 서식은 그대로 둔다 (리뷰 12-11)", async () => {
+  const vals = { A1: 10, B1: null };
+  const num = (a) => (a in vals ? vals[a] : 0);
+  assert.equal(evaluate("A1+B1", num), null); // 글자 칸 — 엑셀과 다른 값을 적지 않는다
+  assert.equal(evaluate("SUM(A1:B1)", num), null);
+  assert.equal(evaluate("A1*2", num), 20);
+  const ExcelJS = (await import("exceljs")).default;
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("예산안 수입지출");
+  ws.addRow(["구분", "사업명", "항목", "예산안", "수입금", "지출금", "차액", "합계"]);
+  ws.addRow(["지출", "A", "x", 100, null, 60, 1, { formula: "SUMIF(B:B,\"A\",F:F)", result: 60 }]);
+  ws.addRow([null, null, null, null, null, null, null, { formula: "H2+F2", result: 120 }]); // 비운 결과에 기댐
+  ws.addRow([null, null, null, null, null, "오십", null, { formula: "F2+F4", result: 60 }]); // 글자 칸에 기댐
+  ws.getCell("H5").value = { formula: "SUM(D2:D3*F2:F3)", result: 6000, shareType: "array", ref: "H5" };
+  const r = applyFixes(wb, [FIX({ code: "settle-business-sum", cell: "F2", col: 6, old: 60, value: 70, formula: "" })]);
+  assert.equal(r.done.length, 1);
+  assert.equal(ws.getCell("H2").value.result, undefined);
+  assert.equal(ws.getCell("H3").value.result, undefined); // 0으로 보고 70을 적지 않는다
+  assert.equal(ws.getCell("H4").value.result, undefined);
+  assert.equal(ws.getCell("H5").value.shareType, "array"); // 결과만 바꾸고 배열 함수 표시는 남긴다
+  // 날짜 칸 G6·G7이 서식을 함께 써도, G6만 글자로 바꾸면 G7은 날짜 서식 그대로
+  const shared = { numFmt: "d-mmm" };
+  ws.getCell("G6").value = new Date(Date.UTC(2026, 1, 1));
+  ws.getCell("G7").value = new Date(Date.UTC(2026, 1, 2));
+  ws.getCell("G6").style = shared;
+  ws.getCell("G7").style = shared;
+  applyFixes(wb, [FIX({ code: "settle-txn-receipt", cell: "G6", row: 6, old: "2026-02-01", value: "2-1", formula: "", text: true })]);
+  assert.equal(ws.getCell("G6").numFmt, "@");
+  assert.equal(ws.getCell("G7").numFmt, "d-mmm");
+  // SUM 안의 글자 칸은 엑셀처럼 건너뛴다 (+·−에 쓰면 모름)
+  assert.equal(evaluate("SUM(A1:A2)", (a) => (a === "A1" ? 5 : "text")), 5);
+  assert.equal(evaluate("A1+A2", (a) => (a === "A1" ? 5 : "text")), null);
+  // 20단계를 넘는 사슬 — 다 못 맞추면 사슬 끝까지 옛 결과를 비운다 (재검토 N1)
+  const chain = wb.addWorksheet("사슬");
+  chain.getCell("B41").value = 1;
+  for (let r = 40; r >= 2; r--) chain.getCell(`B${r}`).value = { formula: `B${r + 1}+1`, result: 999 };
+  applyFixes(wb, [FIX({ code: "settle-diff", sheet: "사슬", cell: "B41", row: 41, col: 2, old: 1, value: 2, formula: "" })]);
+  const left = [];
+  for (let r = 2; r <= 40; r++) if (chain.getCell(`B${r}`).value.result === 999) left.push(r);
+  assert.deepEqual(left, []);
+  // 빈 칸·공백은 0과 같지 않다 (다른 파일에 잘못 적용하지 않게)
+  ws.getCell("A9").value = "  ";
+  assert.equal(same(ws.getCell("A9"), 0), false);
+  assert.equal(same(ws.getCell("A10"), 0), false);
+});
+
+const FIX = (over) => ({ code: "settle-diff", sheet: "예산안 수입지출", row: 2, col: 7, cell: "G2", old: 99, value: 40, formula: "D2-F2", text: false, title: "", detail: "", on: true, ...over });
+
+test("정산서 고쳐 받기: 차액은 함수로, 날짜로 바뀐 영수증번호는 글자로 · 값이 다르거나 함수 칸에 값 고치기는 건너뛴다", async () => {
+  const ExcelJS = (await import("exceljs")).default;
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("예산안 수입지출");
+  ws.addRow(["구분", "사업명", "항목", "예산안", "수입금", "지출금", "차액"]);
+  ws.addRow(["지출", "간식드리미", "식비", 100, null, 60, 99]); // 차액이 함수 없이 99
+  ws.addRow([null, "체육대회", "상품비", 200, null, 50, { formula: "D3-F3", result: 150 }]);
+  const tx = wb.addWorksheet("사업별 회계");
+  tx.addRow(["구분", "연", "월", "일", "사업명", "금액", "영수증번호"]);
+  tx.addRow(["출금", 2026, 3, 5, "간식드리미", 60, new Date(Date.UTC(2026, 1, 1))]);
+  const fixes = [
+    FIX(),
+    FIX({ code: "settle-txn-receipt", sheet: "사업별 회계", row: 2, col: 7, cell: "G2", old: "2026-02-01", value: "2-1", formula: "", text: true }),
+    FIX({ code: "settle-total", row: 3, col: 4, cell: "D3", old: 999, value: 1, formula: "SUM(D2:D2)" }), // 값이 달라 건너뜀
+    FIX({ code: "settle-business-sum", row: 3, col: 7, cell: "G3", old: 150, value: 10, formula: "" }), // 함수 칸에 값 → 건너뜀
+    FIX({ sheet: "없는 시트" }),
+  ];
+  assert.equal(same(tx.getCell("G2"), "2026-02-01"), true);
+  const r = applyFixes(wb, fixes);
+  assert.deepEqual(r.done.map((f) => f.code), ["settle-diff", "settle-txn-receipt"]);
+  assert.deepEqual(r.skipped.map((s) => s.fix.cell), ["D3", "G3", "G2"]);
+  const back = new ExcelJS.Workbook();
+  await back.xlsx.load(await wb.xlsx.writeBuffer());
+  assert.deepEqual(back.getWorksheet("예산안 수입지출").getCell("G2").value, { formula: "D2-F2", result: 40 });
+  const rec = back.getWorksheet("사업별 회계").getCell("G2");
+  assert.equal(rec.value, "2-1");
+  assert.equal(rec.numFmt, "@");
+  // 한 번 고친 파일을 다시 고치면 값이 달라 건너뛴다
+  assert.equal(applyFixes(back, [fixes[0]]).done.length, 0);
+  assert.equal(fixedName("감사/3) 정산서/2026 정산서.XLSX"), "2026 정산서 (고침).xlsx");
+});
+
+test("정산서 고쳐 받기: 공유 함수의 기준 칸을 고쳐도 따라 쓰던 칸의 함수가 남고, 고칠 칸이 없으면 파일을 만들지 않는다", async () => {
+  const ExcelJS = (await import("exceljs")).default;
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("예산안 수입지출");
+  ws.addRow(["구분", "사업명", "항목", "예산안", "수입금", "지출금", "차액"]);
+  ws.addRow(["지출", "A", "x", 100, null, 60, null]);
+  ws.addRow([null, "B", "y", 200, null, 50, null]);
+  ws.getCell("G2").value = { formula: "D2-F2", result: 99, shareType: "shared", ref: "G2:G3" };
+  ws.getCell("G3").value = { sharedFormula: "G2", result: 150 };
+  const out = await fixedWorkbook(await wb.xlsx.writeBuffer(), [FIX()]);
+  assert.equal(out.done.length, 1);
+  const back = new ExcelJS.Workbook();
+  await back.xlsx.load(await out.blob.arrayBuffer());
+  const s = back.getWorksheet("예산안 수입지출");
+  assert.equal(s.getCell("G2").formula, "D2-F2");
+  assert.equal(s.getCell("G3").formula, "D3-F3");
+  const JSZip = (await import("jszip")).default; // ExcelJS는 다시 읽을 때 calcPr를 안 읽어 XML로 본다
+  const xml = await (await JSZip.loadAsync(await out.blob.arrayBuffer())).file("xl/workbook.xml").async("string");
+  assert.match(xml, /<calcPr[^>]*fullCalcOnLoad="1"/);
+  const none = await fixedWorkbook(await wb.xlsx.writeBuffer(), [FIX({ old: 12345 })]);
+  assert.equal(none.blob, null);
+  assert.equal(none.skipped.length, 1);
+});

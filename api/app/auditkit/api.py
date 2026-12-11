@@ -1,6 +1,7 @@
 """정기감사 대비 API (학교 계정 로그인 필요). 원본·결과는 저장하지 않고, 지표에는 경로·시간·비용만 남긴다.
 
 POST /api/audit-kit/read?type=form|settle|card&ext=hwp   본문 = 파일 → 구조 + 점검 (격리 프로세스, LLM 없음)
+                                                         정산서는 고칠 칸 목록(fixes)도 — 엑셀은 화면이 원본 사본에 고친다
 POST /api/audit-kit/receipt                              본문 = 영수증 사진 → 금액·날짜·상호 (LLM, 한 사람 한 장씩)
 POST /api/audit-kit/content                              세부 사업 사업내용 → 빠진 것 질문 (LLM)
 POST /api/audit-kit/cross                                읽은 구조들 + 영수증 폴더 목록 → 대조 점검 (계산만)
@@ -22,6 +23,7 @@ from app.auditkit.cardlog import parse_cardlog
 from app.auditkit.cross import CrossIn, cross_check
 from app.auditkit.form import check_form, parse_form
 from app.auditkit.settle import check_settlement, parse_settlement
+from app.auditkit.settle_fix import settle_fixes
 from app import db
 from app.auth import current_user, origin_guard, require_role
 from app.config import MOCK_MODE
@@ -111,7 +113,8 @@ def _analyze_kind(kind: str, grid: dict) -> dict:
         return {"form": form, "findings": findings}
     if kind == "settle":
         settle = parse_settlement(grid)
-        return {"settle": settle, "findings": [Finding(**f) for f in grid.get("findings", [])] + check_settlement(settle)}
+        findings = [Finding(**f) for f in grid.get("findings", [])] + check_settlement(settle)
+        return {"settle": settle, "findings": findings, "fixes": settle_fixes(settle)}  # 고칠 칸만 — 엑셀은 화면이 고친다
     card = parse_cardlog(grid)
     findings = []
     if not card.found:
