@@ -35,10 +35,19 @@ jobs:
       #   PYSEC-2026-3814 (CVE-2026-45833) 컬렉션 수정 API 원격 코드 실행
       #   PYSEC-2026-3815 (CVE-2026-45831) RBAC 테넌트 범위 미검사
       #   PYSEC-2026-3813 (CVE-2026-45830) 테넌트 간 인가 누락
+      # orjson 권고(2026-12-11 등록): 최신 3.13.0까지 모두 해당하고 고친 버전이 없다. chromadb·langsmith·
+      # langgraph-sdk가 필수로 요구해 뺄 수 없고, 우리 코드는 orjson을 직접 부르지 않는다. 고친 버전이 나오면
+      # 잠금 파일을 올리고 이 네 줄을 지운다.
+      #   PYSEC-2026-4403 (CVE-2026-111182) loads 키 해시 충돌
+      #   PYSEC-2026-4404 (CVE-2026-111186) dumps 문자열 뒤 숫자 힙 넘침
+      #   PYSEC-2026-4405 (CVE-2026-111189) loads 해제된 memoryview
+      #   PYSEC-2026-4406 (CVE-2026-120506) dumps 중첩 배열 힙 넘침
       - run: >-
           pip-audit -r api/requirements-lock.txt --no-deps --disable-pip --progress-spinner off
           --ignore-vuln PYSEC-2026-311 --ignore-vuln PYSEC-2026-3814
           --ignore-vuln PYSEC-2026-3815 --ignore-vuln PYSEC-2026-3813
+          --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404
+          --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
 
   node:
     name: 프론트 의존성 (npm audit)
