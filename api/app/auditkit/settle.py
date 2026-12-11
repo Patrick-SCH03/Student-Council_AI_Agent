@@ -41,6 +41,13 @@ class BudgetRow(BaseModel):
     expense: int | None = None
     diff: int | None = None
     row: int = 0
+    # 칸 위치(시트 이름·열 번호, 1부터, 0 = 없음) — 고친 엑셀 만들기(settle_fix)만 쓰고 응답에는 싣지 않는다
+    src: str = Field(default="", exclude=True)
+    c_budget: int = Field(default=0, exclude=True)
+    c_income: int = Field(default=0, exclude=True)
+    c_expense: int = Field(default=0, exclude=True)
+    c_diff: int = Field(default=0, exclude=True)
+    plain: bool = Field(default=True, exclude=True)  # 예산·수입·지출 칸이 숫자(또는 빈 칸)다 — 글자 금액이면 함수를 만들지 않는다
 
 
 class Total(BaseModel):
@@ -48,6 +55,9 @@ class Total(BaseModel):
     kind: str = ""
     value: int | None = None
     row: int = 0
+    src: str = Field(default="", exclude=True)
+    col: int = Field(default=0, exclude=True)
+    label: str = Field(default="", exclude=True)  # '계' | '합계' — 합계는 전체 합·잔액일 수 있다
 
 
 class Txn(BaseModel):
@@ -62,9 +72,13 @@ class Txn(BaseModel):
     receipts_text: str = ""
     row: int = 0
     sheet: str = Field(default="", max_length=60)  # 거래 시트가 둘 이상일 때만 (자치비·기금 시트를 나눈 경우)
+    src: str = Field(default="", exclude=True)
+    c_rec: int = Field(default=0, exclude=True)
 
 
 class Settlement(BaseModel):
+    # 예산 시트에서 구역을 끊는 줄(머리줄·계·소계·총계·구역 머리) — (시트, 행). 고친 엑셀 만들기만 쓴다
+    breaks: list[tuple[str, int]] = Field(default_factory=list, exclude=True)
     title: str = ""
     budget: list[BudgetRow] = Field(default_factory=list, max_length=2000)
     totals: list[Total] = Field(default_factory=list, max_length=500)
@@ -87,6 +101,11 @@ def _num(v) -> int | None:
     if isinstance(v, (int, float)):
         return int(round(v)) if math.isfinite(v) else None  # 1E999 → inf (리뷰 L3)
     return amount(str(v)) if v not in (None, "") else None
+
+
+def _plain(v) -> bool:
+    """숫자 칸이거나 빈 칸 — '50,000원' 같은 글자 금액은 엑셀 함수가 더하지 못한다"""
+    return v is None or v == "" or (isinstance(v, (int, float)) and not isinstance(v, bool))
 
 
 def _text(v) -> str:
@@ -125,12 +144,12 @@ def parse_settlement(grid: dict) -> Settlement:
                 out.title = _text(first.get(min(first))) if first else ""
             out.has_budget = True
             if len(out.budget) < MAX_BUDGET:
-                _read_budget(rows, *budget, out)
+                _read_budget(rows, *budget, out, str(sheet.get("name", "")))
         elif txns and len(out.txns) < MAX_TXNS:  # 격자가 잘렸다는 표시(truncated)만으로 거래 시트를 버리지 않는다 (리뷰 12-03)
             # 사업별 회계를 자치비·기금 시트로 나눠 쓰면 모두 읽는다 — 둘째 시트를 버리면 사업마다 '지출금이 달라요'가 났다 (파일럿 12-03)
             out.has_txns = True
             txn_sheets += 1
-            _read_txns(rows, *txns, out, clean(str(sheet.get("name", "")))[:60])
+            _read_txns(rows, *txns, out, clean(str(sheet.get("name", "")))[:60], str(sheet.get("name", "")))
     if txn_sheets < 2:
         for t in out.txns:
             t.sheet = ""
@@ -144,18 +163,21 @@ def _inherit(text: str, last: str) -> str:
     return text or last
 
 
-def _read_budget(rows, head_row: int, heads: dict[str, int], out: Settlement) -> None:
+def _read_budget(rows, head_row: int, heads: dict[str, int], out: Settlement, src: str = "") -> None:
     c_kind = _col(heads, "구분")
     c_biz, c_item = _col(heads, "사업명"), _col(heads, "항목")
     c_budget, c_in, c_out = _col(heads, "예산"), _col(heads, "수입"), _col(heads, "지출")
     c_diff, c_total = _col(heads, "차액"), _col(heads, "합계")
     fund, kind, last_biz = "", "", ""
+    out.breaks.append((src, head_row))
     for r in sorted(rows):
         if r <= head_row:
             continue
         row = rows[r]
         get = lambda c: row.get(c) if c is not None else None  # noqa: E731
         label = squash(_text(get(c_kind)))
+        if label in ("총계", "총합계", "소계", "계", "합계"):
+            out.breaks.append((src, r))
         values = [get(c) for c in (c_biz, c_item, c_budget, c_in, c_out, c_total) if c is not None]
         if label in ("수입", "지출"):
             kind, last_biz = label, ""
@@ -166,11 +188,13 @@ def _read_budget(rows, head_row: int, heads: dict[str, int], out: Settlement) ->
             continue
         elif label in ("계", "합계"):
             if len(out.totals) < 500:
-                out.totals.append(Total(fund=fund, kind=kind, value=_num(get(c_total)), row=r))
+                out.totals.append(Total(fund=fund, kind=kind, value=_num(get(c_total)), row=r, src=src, col=c_total or 0,
+                                        label=label))
             last_biz = ""
             continue
         elif label and not any(v not in (None, "") for v in values):
             fund, kind, last_biz = _text(get(c_kind)), "", ""  # '자치비'·'과사지원금' 구역 머리줄
+            out.breaks.append((src, r))
             continue
         biz, item = _text(get(c_biz)), _text(get(c_item))
         b, i, e = _num(get(c_budget)), _num(get(c_in)), _num(get(c_out))
@@ -181,7 +205,9 @@ def _read_budget(rows, head_row: int, heads: dict[str, int], out: Settlement) ->
             out.truncated = True
             break
         out.budget.append(BudgetRow(fund=fund, kind=kind, business=biz, item=item, budget=b, income=i, expense=e,
-                                    diff=_num(get(c_diff)), row=r))
+                                    diff=_num(get(c_diff)), row=r, src=src, c_budget=c_budget or 0,
+                                    c_income=c_in or 0, c_expense=c_out or 0, c_diff=c_diff or 0,
+                                    plain=all(_plain(get(c)) for c in (c_budget, c_in, c_out))))
 
 
 def _date(y, m, d) -> tuple[str, str]:
@@ -208,7 +234,7 @@ def receipt_ids(text: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def _read_txns(rows, head_row: int, heads: dict[str, int], out: Settlement, sheet: str = "") -> None:
+def _read_txns(rows, head_row: int, heads: dict[str, int], out: Settlement, sheet: str = "", src: str = "") -> None:
     c_kind = _col(heads, "구분")
     c_y, c_m, c_d = _col(heads, "연", "년", exact=True), _col(heads, "월", exact=True), _col(heads, "일", exact=True)
     first_col = min(heads.values()) if heads else 0
@@ -255,7 +281,7 @@ def _read_txns(rows, head_row: int, heads: dict[str, int], out: Settlement, shee
         rec_text = _text(get(c_rec))
         out.txns.append(Txn(fund=fund, kind=kind, date=iso, date_text=text, business=biz, item=_text(get(c_item)),
                             amount=amt, receipts=[] if _EXCEL_DATE.fullmatch(rec_text) else receipt_ids(rec_text)[:100],
-                            receipts_text=rec_text[:200], row=r, sheet=sheet))
+                            receipts_text=rec_text[:200], row=r, sheet=sheet, src=src, c_rec=c_rec or 0))
 
 
 def _at(t: Txn) -> str:

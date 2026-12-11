@@ -4485,6 +4485,85 @@ def _():
     assert "차액" not in t2 and "사업별 회계의 ‘소융대 MT’가 예산안 수입지출에 없어요" in t2
 
 
+@case("정기감사 정산서 고칠 칸: 차액·계는 함수로, 날짜로 바뀐 영수증번호는 글자로, 사업 합계는 기본으로 고르지 않음")
+def _():
+    from datetime import datetime
+
+    from app.auditkit.settle import parse_settlement
+    from app.auditkit.settle_fix import column, settle_fixes
+    from app.review.extract import extract_grid
+
+    assert (column(1), column(26), column(27), column(52)) == ("A", "Z", "AA", "AZ")
+    # MT 차액 20,000(맞는 값 45,000) · 지출 계 100,000(맞는 값 105,000) · MT 출금 +9,000에 영수증번호가 2월 1일로 바뀜
+    extra = [None, "출금", 2026, 4, 4, "", "소프트웨어융합대학 MT", "식비", 9000, None, datetime(2026, 2, 1)]
+    fixes = settle_fixes(parse_settlement(extract_grid("s.xlsx", _settle_xlsx(extra_txn=extra))))
+    got = {f.code: f for f in fixes}
+    assert set(got) == {"settle-diff", "settle-total", "settle-txn-receipt", "settle-business-sum"}, fixes
+    d = got["settle-diff"]
+    assert (d.sheet, d.cell, d.old, d.value, d.formula, d.on) == ("예산안 수입지출", "G8", 20000, 45000, "D8-F8", True)
+    t = got["settle-total"]  # 앞 계(6행) 다음부터 이 계 줄 앞까지 — 9행(수식만 남은 빈 줄)도 범위에 둔다(나중에 채워도 더해지게)
+    assert (t.cell, t.old, t.value, t.formula) == ("H10", 100000, 105000, "SUM(F7:F9)"), t
+    r = got["settle-txn-receipt"]
+    assert (r.sheet, r.cell, r.old, r.value, r.text, r.on) == ("사업별 회계", "K8", "2026-02-01", "2-1", True, True), r
+    b = got["settle-business-sum"]
+    assert (b.cell, b.old, b.value, b.on) == ("F8", 55000, 64000, False), b
+    # 차액이 맞으면 차액은 고치지 않는다(계는 여전히 틀림)
+    assert [f.code for f in settle_fixes(parse_settlement(extract_grid("s.xlsx", _settle_xlsx(diff=45000))))] == ["settle-total"]
+    # 엑셀이 '2-29'(평년)·'1-32'를 2029년 2월·1932년 1월로 바꾼 것 — 월-연도 끝 두 자리, 기본 해제 (리뷰 12-11)
+    for when, want in ((datetime(2029, 2, 1), "2-29"), (datetime(1932, 1, 1), "1-32")):
+        extra = [None, "출금", 2026, 4, 4, "", "소프트웨어융합대학 MT", "식비", 9000, None, when]
+        r = next(f for f in settle_fixes(parse_settlement(extract_grid("s.xlsx", _settle_xlsx(extra_txn=extra)))) if f.code == "settle-txn-receipt")
+        assert (r.value, r.on) == (want, False), r
+    # 2029년 거래의 2029-02-01은 '2-1'일 수도 '2-29'일 수도 있다 — 기본 해제 (재검토 N2)
+    from app.auditkit.settle_fix import _receipt
+    assert _receipt("2029-02-01", 2029)[:2] == ("2-1", False) and _receipt("2026-02-01", 2026)[:2] == ("2-1", True)
+    assert _receipt("2026-02-07", 2026)[:2] == ("2-7", True)
+    # 일이 1이 아닌데 연도가 먼 날짜는 무엇이었는지 몰라 제안하지 않는다
+    extra = [None, "출금", 2026, 4, 4, "", "소프트웨어융합대학 MT", "식비", 9000, None, datetime(2031, 5, 7)]
+    assert not [f for f in settle_fixes(parse_settlement(extract_grid("s.xlsx", _settle_xlsx(extra_txn=extra)))) if f.code == "settle-txn-receipt"]
+
+
+@case("정기감사 정산서 고칠 칸: 같은 구역의 계가 여럿·맨 아래 합계·수입 줄 차액·글자 금액은 함수를 만들지 않는다 (리뷰 12-11)")
+def _():
+    import io
+
+    from openpyxl import Workbook
+
+    from app.auditkit.settle import parse_settlement
+    from app.auditkit.settle_fix import settle_fixes
+    from app.review.extract import extract_grid
+
+    def fixes(rows: list[list]) -> list:
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "예산안 수입지출"
+        ws.append(["구분", "사업명", "항목", "예산안", "수입금", "지출금", "차액", "합계"])
+        for r in rows:
+            ws.append(r)
+        buf = io.BytesIO()
+        wb.save(buf)
+        return settle_fixes(parse_settlement(extract_grid("s.xlsx", buf.getvalue())))
+
+    # 지출 계(맞음) 뒤 '예비비' 줄과 계(맞음), 맨 아래 합계 — 어느 것도 덮어쓰지 않는다
+    many = fixes([["지출", "간식", "간식비", 60000, None, 50000, 10000], ["계", None, None, None, None, None, None, 50000],
+                  ["예비비", "예비", "예비비", 10000, None, 10000, 0], ["계", None, None, None, None, None, None, 10000],
+                  ["합계", None, None, None, None, None, None, 195000]])
+    assert not [f for f in many if f.code == "settle-total"], many
+    # 수입 줄의 차액(예산 − 수입)은 맞는 함수일 수 있다
+    income = fixes([["수입", "학생회비", "학생회비", 300000, 280000, 0, 20000]])
+    assert not [f for f in income if f.code == "settle-diff"], income
+    # 금액을 글자로 적은 줄 — 엑셀 함수가 더하지 못한다
+    text = fixes([["지출", "간식", "간식비", "60,000원", None, "50,000원", 0], ["계", None, None, None, None, None, None, 0]])
+    assert not text, text
+    # 끊는 줄 사이가 점검이 더한 줄과 같으면 계를 고친다
+    ok = fixes([["지출", "간식", "간식비", 60000, None, 50000, 10000], ["", "MT", "숙박비", 100000, None, 55000, 45000],
+                ["계", None, None, None, None, None, None, 1]])
+    assert [(f.code, f.cell, f.formula, f.value, f.on) for f in ok] == [("settle-total", "H4", "SUM(F2:F3)", 105000, True)], ok
+    # 계 없이 맨 아래 '합계'만 있으면 전체 합·잔액일 수 있어 기본 해제 (재검토 N3)
+    grand = fixes([["지출", "간식", "간식비", 60000, None, 50000, 10000], ["합계", None, None, None, None, None, None, 1]])
+    assert [(f.code, f.on) for f in grand] == [("settle-total", False)], grand
+
+
 @case("정기감사 대조: 영수증 폴더·파일 ↔ 영수증철 ↔ 정산서 ↔ 사진 금액 ↔ 카드 내역 — 사업 단위는 보완 필요, 행·사진·카드는 묶은 확인 필요")
 def _():
     from app.auditkit.cardlog import CardLog, CardTxn, parse_cardlog
@@ -4558,7 +4637,9 @@ def _():
     assert xls.status_code == 422 and ".xlsx" in xls.json()["detail"]
     s = c.post("/api/audit-kit/read?type=settle&ext=xlsx", content=_settle_xlsx(), headers=_ORIGIN).json()
     assert s["settle"]["has_txns"] and any(f["code"] == "settle-diff" for f in s["findings"]), s
-    cross = c.post("/api/audit-kit/cross", json={"form": r.json()["form"], "settle": s["settle"],
+    assert [(x["code"], x["cell"]) for x in s["fixes"]] == [("settle-diff", "G8"), ("settle-total", "H10")], s["fixes"]
+    assert '"src"' not in json.dumps(s["settle"]) and '"c_rec"' not in json.dumps(s["settle"])  # 칸 위치는 응답에 싣지 않는다
+    cross =c.post("/api/audit-kit/cross", json={"form": r.json()["form"], "settle": s["settle"],
                                                  "folders": [{"number": 1, "name": "소프트웨어융합대학 여론조사", "files": ["1-1"]}]}, headers=_ORIGIN)
     assert cross.status_code == 200 and any(f["code"] == "settle-cross-receipt" for f in cross.json()["findings"]), cross.text
     huge = c.post("/api/audit-kit/cross", json={"settle": {"txns": [{"amount": 10**15}]}}, headers=_ORIGIN)

@@ -55,6 +55,7 @@ const ACTIONS: Record<string, string> = {
   "audit-bulk": "정리한 zip 한 번에 넣기",
   "audit-check": "자료 점검",
   "audit-organize": "영수증 자동 정리",
+  "audit-settle-fix": "정산서 고쳐 받기",
   "checklist-consent-copy": "동의 문구 복사",
 };
 

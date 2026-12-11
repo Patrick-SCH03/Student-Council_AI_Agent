@@ -19,7 +19,8 @@ export type AuditForm = {
 export type Settlement = { title: string; budget: unknown[]; totals: unknown[]; txns: unknown[]; has_budget: boolean; has_txns: boolean; truncated: boolean };
 export type Receipt = { total: number | null; date: string; store: string; readable: boolean; mock?: boolean };
 
-type ReadOut = { form?: AuditForm; settle?: Settlement; card?: CardLog; findings: Finding[] };
+export type { CellFix } from "./settle-fix.ts";
+type ReadOut = { form?: AuditForm; settle?: Settlement; card?: CardLog; findings: Finding[]; fixes?: import("./settle-fix.ts").CellFix[] };
 
 export function readKitFile(type: "form" | "settle" | "card", ext: string, data: Blob, signal?: AbortSignal): Promise<ReadOut> {
   return request(
