@@ -3,6 +3,7 @@
 
 import { AUDIT, CHECKLIST, PLAN, REVIEW, WRITE } from "@/components/shell/nav";
 import { KIT } from "@/lib/auditkit-model";
+import { PROJECTS } from "@/lib/projects";
 import { CHECKLISTS } from "@/lib/checklists";
 import type { Menu } from "@/lib/usage";
 import { WRITE_FORMS } from "@/lib/write-forms";
@@ -53,17 +54,20 @@ const ACTIONS: Record<string, string> = {
   "audit-zip": "제출용 zip 만들기",
   "audit-bulk": "정리한 zip 한 번에 넣기",
   "audit-check": "자료 점검",
+  "audit-organize": "영수증 자동 정리",
   "checklist-consent-copy": "동의 문구 복사",
 };
 
 const topic = (id: string) => CHECKLISTS.find((c) => c.id === id)?.title ?? id;
+const project = (id: string) => `${PROJECTS.find((p) => p.id === id)?.title ?? id} 사업`;
 const slot = (no: string) => KIT.find((k) => String(k.no) === no)?.name ?? `${no}번 칸`;
 
 /** 브라우저 안 동작('review-use-' 뒤) → [메뉴, 동작]. 모르는 이름이면 null */
 function action(kind: string): [string, string] | null {
   const [menu, ...rest] = kind.split("-");
   if (menu === "open") {
-    const [m, sub] = rest;
+    const [m, sub, pid] = rest;
+    if (MENU_LABELS[m] && sub === "project") return [MENU_LABELS[m], `${project(pid)} 보기`];
     return MENU_LABELS[m] ? [MENU_LABELS[m], sub ? `${topic(sub)} 보기` : "열기"] : null;
   }
   const head = MENU_LABELS[menu];
@@ -73,6 +77,7 @@ function action(kind: string): [string, string] | null {
   const form = menu === "write" ? WRITE_FORMS.find((f) => f.id === a) : undefined;
   if (form) return [head, `${form.label} ${b === "copy" ? "글 복사" : `${form.file} 받기`}`];
   if (menu === "audit" && (a === "slot" || a === "none")) return [head, `${b}) ${slot(b)} ${a === "slot" ? "넣기" : "자료 없음"}`];
+  if (menu === "checklist" && a === "project") return [head, `${project(b)} 모두 확인`];
   if (menu === "checklist" && b === "done") return [head, `${topic(a)} 모두 확인`];
   return [head, rest.join("-")];
 }

@@ -33,8 +33,6 @@ RULES: tuple[Evidence, ...] = (
     Evidence("보험", ("보험",), ("보험증권",)),
 )
 
-COMMON = "공금 카드·계좌로 결제하고, 현금영수증은 기구 사업자(지출 증빙)로 받아요."
-
 
 def papers_for(item: str) -> tuple[str, list[str], str | None]:
     """항목 이름으로 증빙 종류를 고른다. 맞는 규칙이 없으면 영수증만."""

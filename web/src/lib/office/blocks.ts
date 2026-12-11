@@ -6,7 +6,8 @@ export type Align = "left" | "center" | "right" | "distribute";
 /** lines: 손으로 채울 칸의 최소 높이(줄 수) — Word에서만 쓰고 복사용 글은 무시한다. shade: 이름 칸 음영 */
 export type Cell = { text: string; bold?: boolean; align?: Align; span?: number; table?: TableBlock | null; lines?: number; shade?: boolean };
 /** rowLines: 본문 줄마다 최소 높이(줄 수) — 서명 받을 줄처럼 넉넉해야 할 때.
- *  plain: 선 없는 정렬용 표(공문 머리·끝 칸) — sep는 복사용 글에서 칸을 잇는 문자 */
+ *  plain: 선 없는 정렬용 표(공문 머리·끝 칸) — sep는 복사용 글에서 칸을 잇는 문자.
+ *  지금 만드는 곳은 없고, 전에 저장해 둔 문서를 다시 열 때를 위해 그리기만 남긴다 */
 export type TableBlock = { t: "table"; widths: number[]; header: string[]; rows: Cell[][]; rowLines?: number; plain?: boolean; sep?: string };
 export type Block =
   /** 문서 머리: 인하대 마크 + 기관명(가운데 크게) */
@@ -166,15 +167,6 @@ export function labelTable(rows: [string, string | Cell][], labelWidth = 18): Ta
     rows.map(([label, value]) => [cell(label, { bold: true, align: "center", shade: true }), typeof value === "object" ? value : cell(value)]),
     [labelWidth, 100 - labelWidth],
   );
-}
-
-/** 선 없는 '이름  내용' 줄들 — 이름 칸은 글자를 고르게 벌려 콜론 없이도 줄이 맞는다. 복사용 글은 '이름 : 내용' */
-export function fields(rows: [string, string][], labelWidth = 14): TableBlock {
-  return {
-    ...table([], rows.map(([label, value]) => [cell(label, { align: "distribute" }), cell(value)]), [labelWidth, 100 - labelWidth]),
-    plain: true,
-    sep: " : ",
-  };
 }
 
 /** 블록 → 복사용 글. 표는 칸을 ' | '로 잇고 안쪽 표는 들여 쓴다 (서버 render_text와 같은 규칙) */

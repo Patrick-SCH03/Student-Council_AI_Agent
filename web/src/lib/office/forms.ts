@@ -4,7 +4,7 @@
 
 import type { Minutes } from "../minutes-model.ts";
 import type { AppointInput, AppointRow, ChangeInput, IncidentInput, LetterInput, PaymentInput, PledgeInput, ScholarInput } from "../writer.ts";
-import { won } from "../format.ts";
+import { todayKst, won } from "../format.ts";
 import {
   changeNumbers,
   entryYear,
@@ -415,7 +415,7 @@ export function meetingTitle(meeting: string, dateIso: string): string {
 
 /** 내려받는 파일 이름 — 총회 자료 파일처럼 '연도 회의 기구 사업명 사업계획서'. 길면(56자) 회의·기구부터 빼서 사업명·'사업계획서'는 남긴다 */
 export function planFileName(req: PlanDocReq): string {
-  const when = meetingTitle(req.meeting ?? "", req.meeting_date || req.start || todayIso()).replace(/^(\d{4})년도 /, "$1 ");
+  const when = meetingTitle(req.meeting ?? "", req.meeting_date || req.start || todayKst()).replace(/^(\d{4})년도 /, "$1 ");
   const year = when.match(/^\d{4}/)?.[0] ?? "";
   const title = req.title.trim();
   const tries = [[when, req.org.trim(), title], [when, title], [year, title], [title]];
@@ -423,7 +423,6 @@ export function planFileName(req: PlanDocReq): string {
   return names.find((n) => [...n].length <= 56) ?? names[names.length - 1];
 }
 
-const todayIso = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" });
 const coverDate = officialDate;
 /** 표지 문서 이름 — 26pt 한 줄(19자)에 들면 한 줄, 넘치면 사업명과 '사업안 및 예산안'을 나눠 사업명이 중간에서 끊기지 않게 */
 export function coverTitle(title: string): string[] {
@@ -483,7 +482,7 @@ function detailPage(seg: Block[]): Block[] {
 }
 
 /** 서버 블록(Ⅱ. 사업 계획서 …) 앞에 표지·목차·기구표 자리를 붙이고, 장마다 쪽을 나눈다. today는 테스트용 */
-export function planDocBlocks(req: PlanDocReq, blocks: Block[], today = todayIso()): Block[] {
+export function planDocBlocks(req: PlanDocReq, blocks: Block[], today = todayKst()): Block[] {
   const org = req.org.trim() || "○○ 학생회";
   const at = (pred: (b: Block) => boolean) => blocks.findIndex(pred);
   const isSub = (prefix: string) => (b: Block) => b.t === "subheading" && b.text.startsWith(prefix);

@@ -2095,6 +2095,10 @@ def _():
     assert tuple(forms) == usage.WRITE_FORMS, forms
     topics = re.findall(r'^    id: "([a-z]+)",', (web / "lib" / "checklists.ts").read_text(encoding="utf-8"), re.M)
     assert tuple(topics) == usage.CHECKLIST_TOPICS, topics
+    projects = re.findall(r'^    id: "([a-z]+)",', (web / "lib" / "projects.ts").read_text(encoding="utf-8"), re.M)
+    assert tuple(projects) == usage.CHECKLIST_PROJECTS, projects
+    from app.law import service as law_service
+    assert all(f"p-{p}" in law_service.TOPICS for p in projects)
     kit = re.findall(r"\{ no: (\d+), name:", (web / "lib" / "auditkit-model.ts").read_text(encoding="utf-8"))
     assert [int(n) for n in kit] == list(usage.AUDIT_SLOTS)
     menus = re.search(r"MENUS = \[(.*?)\]", (web / "lib" / "usage.ts").read_text(encoding="utf-8")).group(1)

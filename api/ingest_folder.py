@@ -85,7 +85,7 @@ def main() -> None:
         from app.rag import citation_graph
 
         citation_graph.get_graph(rebuild=True)
-        # 서버 업로드 경로와 같은 이유 — 옛 근거로 만든 답변이 캐시에서 계속 나가면 안 된다
+        # 문서가 바뀌었으니 옛 근거로 만든 답변이 캐시에서 계속 나가면 안 된다
         cleared = db.clear_cache()
         print(f"인용 그래프 재생성 완료 · 답변 캐시 {cleared}건 삭제")
 

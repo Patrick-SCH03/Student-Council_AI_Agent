@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # 릴리스 태그와 같이 올린다. /api/health로 배포본이 어떤 버전인지 확인한다.
-APP_VERSION = "3.10.5"
+APP_VERSION = "3.11.0"
 
 # 질문 분류·규정 검토·감사 분석·종합 조정·문서 OCR은 Claude, 검색 임베딩은 Gemini(기본) 또는 Voyage가 맡는다.
 CLAUDE_API_KEY: str | None = os.getenv("CLAUDE_API_KEY") or os.getenv("ANTHROPIC_API_KEY") or None
@@ -41,7 +41,6 @@ EMBEDDING_MODEL: str = GEMINI_EMBEDDING_MODEL if EMBEDDING_PROVIDER == "gemini" 
 MOCK_MODE: bool = not (CLAUDE_API_KEY and EMBEDDING_API_KEY)
 
 DATA_DIR = Path(os.getenv("DATA_DIR", Path(__file__).resolve().parent.parent / "data"))
-UPLOAD_DIR = DATA_DIR / "uploads"
 CHROMA_DIR = DATA_DIR / "chroma"
 SQLITE_PATH = DATA_DIR / "app.sqlite3"
 # LLM OCR은 같은 PDF에도 매번 다른 텍스트를 내놓는다. 결과를 남겨 재색인 시 재사용한다.
@@ -132,5 +131,5 @@ CORS_ORIGINS: list[str] = [
     o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",") if o.strip()
 ]
 
-for _dir in (DATA_DIR, UPLOAD_DIR, CHROMA_DIR, OCR_CACHE_DIR):
+for _dir in (DATA_DIR, CHROMA_DIR, OCR_CACHE_DIR):
     _dir.mkdir(parents=True, exist_ok=True)

@@ -8,6 +8,7 @@
 import { useMemo, useRef, useState } from "react";
 
 import { Spinner } from "@/components/chat/parts";
+import ReceiptOrganizer from "@/components/audit/ReceiptOrganizer";
 import { nameWarnings } from "@/lib/audit";
 import {
   type AuditForm,
@@ -265,9 +266,11 @@ export default function AuditKit() {
   const [questions, setQuestions] = useState<Record<string, string[]>>({});
   const [ocr, setOcr] = useState<Record<string, Receipt | "error">>({});
   const [ocrRun, setOcrRun] = useState(false);
+  const [moved, setMoved] = useState(0); // 자동 정리로 옮긴 영수증 수 (다시 점검하면 지움)
   const stop = useRef<AbortController | null>(null);
   const runId = useRef(0); // 자료를 바꾸거나 다시 점검하면 늘린다 — 늦게 온 옛 결과를 새 화면에 넣지 않게 (리뷰 M9)
-  const busy = running || ocrRun || zipping || loading > 0;
+  const [organizing, setOrganizing] = useState(false); // 영수증 정리가 사진 금액을 읽는 중
+  const busy = running || ocrRun || zipping || organizing || loading > 0;
   const onLoading = (on: boolean) => setLoading((n) => Math.max(0, n + (on ? 1 : -1)));
 
   const list: Slot[] = useMemo(() => KIT.map((kit) => ({ kit, ...(slots[kit.no] ?? EMPTY) })), [slots]);
@@ -300,6 +303,7 @@ export default function AuditKit() {
     setCross([]);
     setQuestions({});
     setOcr({});
+    setMoved(0);
   };
 
   /** 칸에 더한다 — 같은 칸 안 경로는 새로 넣은 것으로 바꾼다. 파일이 들어오면 '자료 없음'은 꺼진다 */
@@ -678,6 +682,29 @@ export default function AuditKit() {
                 }
               >
                 <FindingList list={found} />
+                {no === receiptsNo && s.files.length > 0 && (
+                  <ReceiptOrganizer
+                    part={s}
+                    form={form}
+                    read={(path) => read(path)}
+                    busy={busy}
+                    onReading={setOrganizing}
+                    onApply={(next, n) => {
+                      // 점검 결과는 옛 경로 기준이라 지우되, 읽어 둔 양식은 남겨 나머지 파일도 이어서 정리한다
+                      const keep = form;
+                      const before = moved;
+                      reset();
+                      setForm(keep);
+                      setSlots((prev) => ({ ...prev, [no]: next }));
+                      setMoved(before + n);
+                    }}
+                  />
+                )}
+                {no === receiptsNo && moved > 0 && (
+                  <p aria-live="polite" className="mt-2 text-[13px] font-semibold text-emerald-700">
+                    영수증 {moved}개를 영수증철 번호대로 옮겼어요. &lsquo;내용까지 점검&rsquo;을 다시 눌러 대조해 보세요.
+                  </p>
+                )}
                 {no === planNo && Object.keys(questions).length > 0 && (
                   <div className="mt-3 rounded-xl border border-indigo-100 bg-indigo-50/40 px-3 py-2 text-[13px]">
                     <p className="font-semibold text-slate-900">사업내용에 더 적으면 좋은 것 (AI 제안)</p>
