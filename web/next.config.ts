@@ -26,6 +26,13 @@ const CSP = [
 ].join("; ");
 
 const nextConfig: NextConfig = {
+  // exceljs가 끌어오는 unzipper 0.12(보안 권고로 올림)는 S3에서 zip을 여는 함수 안에서만 '@aws-sdk/client-s3'를
+  // require한다. 우리는 쓰기(writeBuffer)만 하므로 그 패키지를 깔지 않고 빈 모듈로 대신한다.
+  turbopack: {
+    resolveAlias: {
+      "@aws-sdk/client-s3": "./src/lib/empty-module.ts",
+    },
+  },
   async headers() {
     return [
       {
