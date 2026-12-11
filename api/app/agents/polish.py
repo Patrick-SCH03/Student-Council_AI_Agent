@@ -62,10 +62,41 @@ def _drop_leaks(line: str, keep_first: bool) -> str:
     return out if out.count("**") % 2 == 0 else line  # 굵게 짝이 깨지면 손대지 않는다
 
 
+# '### 처분 내역'은 기록 조회 질문에만 쓰는데(COORDINATOR_SYSTEM), 운영 답변 28건(2026-12-08~10) 중 3건이 절차 질문에
+# '해당 없음'·'평가가 아니므로 처분 내역은 없습니다'만 담은 섹션을 붙였다. 그런 메타 문장뿐인 섹션만 지운다 —
+# '확인한 감사보고서에서 처분 기록을 찾지 못했습니다'·'감사 대상이 아니어서 처분 기록이 없습니다'처럼 기록 조회의
+# 답인 문장은 남긴다 — '아니므로'는 질문·문의·조회 자체를 가리킬 때만 메타 문장으로 본다.
+# 반복은 모두 상한을 두고 줄 길이도 먼저 자른다(겹치는 무한 반복이 이어지면 긴 줄에서 3차 백트래킹이 났다).
+_EMPTY_SANCTIONS = re.compile(
+    r"[-*]?[ \t]{0,3}(?:해당[ \t]?(?:사항[ \t]?)?없(?:음|습니다)"
+    r"|[^\n]{0,60}(?:질문|문의|조회)[^\n]{0,30}아니(?:므로|어서)[^\n]{0,40}없습니다)\.?[ \t]{0,3}"
+)
+_SANCTIONS_HEAD = re.compile(r"#{2,4}[ \t]{0,3}처분 내역")
+
+
+def _drop_empty_sanctions(markdown: str) -> str:
+    lines = markdown.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        if _SANCTIONS_HEAD.fullmatch(lines[i].strip()):
+            j = i + 1
+            while j < len(lines) and not lines[j].lstrip().startswith(("#", "<followups>")):
+                j += 1
+            body = [ln for ln in lines[i + 1 : j] if ln.strip()]
+            if body and all(len(ln) <= 160 and _EMPTY_SANCTIONS.fullmatch(ln.strip()) for ln in body):
+                i = j  # 섹션째(뒤 빈 줄 포함) 건너뛴다
+                continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)
+
+
 def polish(markdown: str) -> str:
     """최종 답변 마크다운의 문체를 고친다. 후속 질문 블록(<followups>)도 같은 규칙."""
     if not markdown:
         return markdown
+    markdown = _drop_empty_sanctions(markdown)
     out: list[str] = []
     first = False  # 결론의 첫 문장이 아직 안 나왔다
     for line in markdown.split("\n"):

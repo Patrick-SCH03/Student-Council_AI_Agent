@@ -314,18 +314,31 @@ def get_notice():
 _FOLLOWUPS_RE = re.compile(r"<followups>(.*?)</followups>", re.DOTALL)
 
 
+# 모델이 <followups> 블록 대신(또는 블록 앞에) '### 후속 질문'·'후속 질문:' 머리를 쓰기도 한다 — 운영 답변 28건 중 3건
+# (2026-12-08~10)이 본문 끝에 그 섹션이나 빈 '후속 질문:' 줄을 남겼다. 답 맨 끝의 그 머리와 목록만 떼어 낸다.
+# 반복 한 번마다 줄바꿈을 하나씩 먹는다 — 빈 일치가 되풀이되는 꼴(백트래킹 폭주)을 두지 않는다
+_FOLLOWUPS_TAIL_RE = re.compile(
+    r"\n[ \t]{0,3}(?:#{1,4}[ \t]{0,3})?\*{0,2}후속[ \t]?질문(?:[ \t]?제안)?[ \t]{0,3}:?\*{0,2}[ \t]{0,3}:?[ \t]{0,3}\n"
+    r"((?:[ \t]*(?:[-*]|\d{1,2}[.)])[^\n]*\n|[ \t]*\n)*)\Z"
+)
+# 재실행(2026-12-11)에서 답 끝에 '후속 질문을 확인해 주세요.' 한 줄만 남긴 경우 — 화면엔 칩이 따로 있어 빈말이다
+_FOLLOWUPS_FILLER_RE = re.compile(r"\n[ \t]{0,3}(?:아래[ \t]?)?후속[ \t]?질문[^\n]{0,30}(?:확인|참고)[^\n]{0,15}\n?\Z")
+_TAIL_ITEM = re.compile(r"[ \t]*(?:[-*]|\d{1,2}[.)])[ \t]*(.*)")
+
+
 def _extract_followups(markdown: str) -> tuple[str, list[str]]:
     """조정 에이전트 출력에서 후속 질문 블록을 분리한다."""
     match = _FOLLOWUPS_RE.search(markdown)
-    if not match:
-        return markdown, []
-    followups = [
-        line.strip().lstrip("-").strip()
-        for line in match.group(1).splitlines()
-        if line.strip().startswith("-")
-    ]
-    cleaned = _FOLLOWUPS_RE.sub("", markdown).rstrip()
-    return cleaned, followups[:3]
+    lines = match.group(1).splitlines() if match else []
+    followups = [ln.strip().lstrip("-").strip() for ln in lines if ln.strip().startswith("-")]
+    cleaned = _FOLLOWUPS_RE.sub("", markdown).rstrip() + "\n"
+    if tail := _FOLLOWUPS_TAIL_RE.search(cleaned):
+        items = (_TAIL_ITEM.match(ln) for ln in tail.group(1).splitlines())
+        followups = followups or [m.group(1).strip() for m in items if m]
+        cleaned = cleaned[: tail.start()]
+    elif filler := _FOLLOWUPS_FILLER_RE.search(cleaned):
+        cleaned = cleaned[: filler.start()]
+    return cleaned.rstrip(), [f for f in followups if f][:3]
 
 
 _STAGE_LABELS = {
