@@ -73,9 +73,27 @@ _EMPTY_SANCTIONS = re.compile(
     r"|[^\n]{0,60}(?:질문|문의|조회)[^\n]{0,30}아니(?:므로|어서)[^\n]{0,40}없습니다)\.?[ \t]{0,3}"
 )
 _SANCTIONS_HEAD = re.compile(r"#{2,4}[ \t]{0,3}처분 내역")
+# 기록 조회가 아닌 질문(절차·행위)에는 '관련 처분 사례는 확인되지 않았습니다'도 빈 섹션이다(2026-12-11 '권한대행은 어떻게
+# 정하나요'). 기록 조회 질문에서는 이 문장이 답이므로 record=False일 때만 지운다.
+# 실제 내역을 함께 적은 줄('환수 처분을 받은 사례는 있으나 … 확인되지 않았습니다', '견책 1건이 있었고 다른 기록은
+# 찾지 못했습니다')은 빈 줄로 보지 않는다 — 있다는 서술·처분 이름·학기 표기·'다른/외에'가 있으면 남긴다
+_SANCTION_PRESENT = (
+    r"있었|있으나|있으며|있고|있습니다|받았|받은|외에|그 밖|다른|\d{2}-\d|"
+    r"견책|정직|해임|집행정지|강등|경고|시정|주의|환수|변상|반납|박탈|사과|징계|반환"
+)
+_NO_SANCTION_FOUND = re.compile(
+    rf"(?![^\n]{{0,160}}(?:{_SANCTION_PRESENT}))"
+    r"[-*]?[ \t]{0,3}[^\n]{0,60}(?:처분|사례|기록)[^\n]{0,40}(?:확인되지 않았|찾지 못했|없었|없습니다|없음)[^\n]{0,20}"
+)
 
 
-def _drop_empty_sanctions(markdown: str) -> str:
+def _drop_empty_sanctions(markdown: str, record: bool = True) -> str:
+    def empty(line: str) -> bool:
+        line = line.strip()
+        if len(line) > 160:
+            return False
+        return bool(_EMPTY_SANCTIONS.fullmatch(line) or (not record and _NO_SANCTION_FOUND.fullmatch(line)))
+
     lines = markdown.split("\n")
     out: list[str] = []
     i = 0
@@ -85,7 +103,7 @@ def _drop_empty_sanctions(markdown: str) -> str:
             while j < len(lines) and not lines[j].lstrip().startswith(("#", "<followups>")):
                 j += 1
             body = [ln for ln in lines[i + 1 : j] if ln.strip()]
-            if body and all(len(ln) <= 160 and _EMPTY_SANCTIONS.fullmatch(ln.strip()) for ln in body):
+            if body and all(empty(ln) for ln in body):
                 i = j  # 섹션째(뒤 빈 줄 포함) 건너뛴다
                 continue
         out.append(lines[i])
@@ -93,11 +111,14 @@ def _drop_empty_sanctions(markdown: str) -> str:
     return "\n".join(out)
 
 
-def polish(markdown: str) -> str:
-    """최종 답변 마크다운의 문체를 고친다. 후속 질문 블록(<followups>)도 같은 규칙."""
+def polish(markdown: str, record: bool = True) -> str:
+    """최종 답변 마크다운의 문체를 고친다. 후속 질문 블록(<followups>)도 같은 규칙.
+
+    record: 기록 조회 질문인지 — 아니면 '처분 사례는 확인되지 않았습니다'뿐인 처분 내역 섹션도 지운다.
+    """
     if not markdown:
         return markdown
-    markdown = _drop_empty_sanctions(markdown)
+    markdown = _drop_empty_sanctions(markdown, record)
     out: list[str] = []
     first = False  # 결론의 첫 문장이 아직 안 나왔다
     for line in markdown.split("\n"):

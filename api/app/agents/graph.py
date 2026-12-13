@@ -499,7 +499,12 @@ async def coordinator_node(state: AgentState) -> AgentState:
     shown = state.get("reg_hits", []) + state.get("audit_brief", []) + state.get("audit_full", [])
 
     def finish(text: str) -> str:
-        return polish(_fix_audit_names(text, shown, state.get("citations") or [], state.get("history") or []))
+        fixed = _fix_audit_names(text, shown, state.get("citations") or [], state.get("history") or [])
+        # 기록 조회가 아닌 질문의 '처분 사례는 확인되지 않았습니다'뿐인 처분 내역 섹션은 지운다. 분석 실패,
+        # 라우터가 판례를 찾아야 한다고 본 질문("~로 처분받은 사례가 있나요?")이면 그 문장이 답일 수 있어 남긴다.
+        record = (reviewer is None or reviewer.question_type == QuestionType.RECORD
+                  or bool(state.get("needs_precedents")))
+        return polish(fixed, record=record)
 
     try:
         markdown = await claude_agents.coordinate(prompts.COORDINATOR_SYSTEM, user_prompt)
@@ -530,6 +535,14 @@ OUT_OF_SCOPE_MESSAGE = """\
 
 SMALL_TALK_MESSAGE = "도움이 됐다면 다행이에요. 학생회 규정·재정·감사에 대해 더 궁금한 점이 있으면 이어서 물어봐 주세요."
 
+# 대화 도중의 짧은 꼬리 질문이 범위 밖으로 분류되면(2026-12-12 "인스타 링크 걸어뒀으면 공중에 공개 맞죠?") 첫 인사부터
+# 다시 하는 안내가 나가 답답함을 샀다 — 대화 중에는 인사 없이, 무엇을 붙여 다시 물으면 되는지만 알린다
+FOLLOWUP_OUT_OF_SCOPE_MESSAGE = (
+    "이 질문이 학생회의 어떤 일과 이어지는지 알아듣지 못했어요. 학생회 규정·재정·감사에 관한 질문이라면 "
+    "어느 기구의 어떤 일인지 붙여서 다시 물어봐 주세요.\n\n"
+    "- 예: \"우리 과 학생회가 모집 공고를 SNS에만 올렸는데 규정상 괜찮나요?\""
+)
+
 PERSON_QUERY_MESSAGE = """\
 **개인 실명이 포함된 질문에는 답변드릴 수 없어요.**
 
@@ -547,8 +560,8 @@ async def general_node(state: AgentState) -> AgentState:
     if state.get("guard") == "private_name":
         return {"final_markdown": PERSON_QUERY_MESSAGE}
     # 대화 중 "고마워"에 '범위 밖' 안내를 내밀면 어색하다 — 이어 묻기를 권하는 한 줄로 받는다
-    if state.get("small_talk") and state.get("history"):
-        return {"final_markdown": SMALL_TALK_MESSAGE}
+    if state.get("history"):
+        return {"final_markdown": SMALL_TALK_MESSAGE if state.get("small_talk") else FOLLOWUP_OUT_OF_SCOPE_MESSAGE}
     return {"final_markdown": OUT_OF_SCOPE_MESSAGE}
 
 
