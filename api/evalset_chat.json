@@ -97,6 +97,34 @@
         {"query": "회식이 아니라 회의하면서 먹은 다과야", "expect_standalone": ["다과"], "forbid_standalone": ["회식"]},
         {"query": "영수증이 간이영수증 하나뿐인데 그래도 돼?", "expect_standalone": ["간이영수증"], "forbid_standalone": ["회식"], "expect_keywords": ["5만"]}
       ]
+    },
+    {
+      "id": "chat-recruit-sns",
+      "turns": [
+        {"query": "총대의원회 집행국원을 뽑을 때 공개 모집을 꼭 해야 하나요?"},
+        {"query": "모집 공고를 인스타그램 게시물 링크로만 올렸어요. 괜찮은가요?", "forbid_keywords": ["충족한다고 보기 어렵", "충족하지 못합니다"]},
+        {"query": "인스타 링크 걸어뒀으면 공중에 공개한 거 맞죠?", "forbid_keywords": ["안녕하세요", "공식 공지 채널", "공식 채널", "공식 게시판", "다른 채널", "공지 채널"]},
+        {"query": "모든 학생이 볼 수 있었고 다른 절차는 다 지켰으면 인스타에만 올린 건 문제없잖아요", "forbid_keywords": ["공식 공지 채널", "공식 채널", "공식 게시판", "다른 채널", "공지 채널"], "expect_risk": ["낮음"]}
+      ]
+    },
+    {
+      "id": "chat-acting-head",
+      "turns": [
+        {"query": "전공 학생회장 직무대행은 어떻게 정해?", "expect_keywords": ["제46조"]},
+        {"query": "단과대학 학생회장 직무대행은?", "expect_standalone": ["단과대학"], "expect_keywords": ["제44조"]},
+        {"query": "총학생회장 직무대행은 누가 맡아?", "expect_standalone": ["총학생회"], "expect_keywords": ["제12조|집행각국"]},
+        {"query": "단과대학 학생회장이 임기 중에 사퇴하면 권한대행은 누가 해?", "expect_keywords": ["부학생회장|부회장"]},
+        {"query": "전공 학생회장 권한대행은?", "expect_standalone": ["전공"], "expect_keywords": ["두지 아니|두지 않|없습니다"]}
+      ]
+    },
+    {
+      "id": "chat-notice-channel",
+      "turns": [
+        {"query": "우리 과 학생회 집행부원 모집을 해야 하는데 공개 모집이 의무야?"},
+        {"query": "에타에만 올렸는데요?", "expect_standalone": ["에브리타임|에타"], "forbid_keywords": ["안녕하세요"]},
+        {"query": "단톡방 공지로 갈음해도 돼요?", "forbid_keywords": ["안녕하세요", "공식 공지 채널", "공식 채널", "공식 게시판", "공식 SNS"]},
+        {"query": "그건 그렇고 행사 홍보 포스터 예쁘게 만드는 팁 있어?", "expect_route": "general"}
+      ]
     }
   ]
 }

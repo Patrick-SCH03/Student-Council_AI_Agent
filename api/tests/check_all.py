@@ -5328,6 +5328,9 @@ def _():
     talk = {"small_talk": True, "history": [turn(1)]}
     assert _run(gr.general_node(talk))["final_markdown"] == gr.SMALL_TALK_MESSAGE
     assert _run(gr.general_node({"small_talk": True}))["final_markdown"] == gr.OUT_OF_SCOPE_MESSAGE  # 첫 인사는 소개 안내
+    # 대화 중 범위 밖으로 분류된 꼬리 질문에는 첫 인사를 되풀이하지 않고, 무엇을 붙여 물으면 되는지만 알린다
+    mid = _run(gr.general_node({"history": [turn(1)]}))["final_markdown"]
+    assert mid == gr.FOLLOWUP_OUT_OF_SCOPE_MESSAGE and "안녕하세요" not in mid, mid
     assert _run(gr.general_node({**talk, "guard": "private_name"}))["final_markdown"] == gr.PERSON_QUERY_MESSAGE
 
     async def regulation_with_flag(*a, **kw):
@@ -5399,6 +5402,25 @@ def _():
     with patch.object(gr, "MOCK_MODE", False), patch.object(ca, "coordinate", leaky):
         final = _run(gr.coordinator_node({"query": "q", "standalone_query": "q"}))["final_markdown"]
     assert final == "### 결론\n가능합니다.\n\n### 해야 할 일\n1. 서류를 내시기 바랍니다.", final
+
+    # '처분 사례는 확인되지 않았습니다'뿐인 처분 내역은 행위·절차 질문에서만 지운다 —
+    # 기록 조회 질문, 판례를 찾은 질문, 분석이 실패한 질문에서는 그 문장이 답일 수 있어 남긴다
+    from app.agents.schemas import AuditorResult, ReviewerResult, RiskLevel
+
+    async def none_found(system, user):
+        return "### 결론\n됩니다.\n\n### 처분 내역\n- 관련 처분 사례는 확인되지 않았습니다.\n\n### 근거 조항\n- …"
+
+    def reviewer(kind):
+        return ReviewerResult(question_type=kind, violation="v", risk_level=RiskLevel.LOW, reasoning="r", recommendation="c")
+
+    auditor = AuditorResult(compliance="c", sanction_likelihood=RiskLevel.LOW, reasoning="r", recommendation="c")
+    base = {"query": "q", "standalone_query": "q", "auditor": auditor}
+    for extra, kept in (({"reviewer": reviewer("행위")}, False), ({"reviewer": reviewer("기준·절차")}, False),
+                        ({"reviewer": reviewer("기록 조회")}, True), ({"reviewer": reviewer("행위"), "needs_precedents": True}, True),
+                        ({}, True)):
+        with patch.object(gr, "MOCK_MODE", False), patch.object(ca, "coordinate", none_found):
+            final = _run(gr.coordinator_node({**base, **extra}))["final_markdown"]
+        assert ("처분 내역" in final) is kept, (extra, final)
 
 
 @case("스트림 문체: 마스킹을 거친 토큰 조각의 명령형만 고치고, 조각을 넘어 열린 「」 인용 안은 그대로 둔다")
@@ -5557,6 +5579,24 @@ def _():
         assert polish(keep) == keep, polish(keep)
     assert "처분 내역" not in polish("### 결론\n됩니다.\n\n## 처분 내역\n- 해당 사항 없습니다.\n")
     assert "처분 내역" not in polish("### 결론\n됩니다.\n\n### 처분 내역\n- 해당 없음 (금액 기준 조회이며 위반 사항이 확인되지 않았습니다.)\n\n### 근거 조항\n- …")
+    # 기록 조회가 아닌 질문이면 '처분 사례는 확인되지 않았습니다'뿐인 섹션도 지운다(2026-12-11 권한대행 절차 질문)
+    none_found = ("### 결론\n대의원총회가 정합니다.\n\n### 처분 내역\n- 해당 질문과 관련된 과거 감사 처분 사례는 확인되지 않았습니다.\n\n"
+                  "### 근거 조항\n- 「가 세칙」 제45조: …")
+    assert polish(none_found, record=False) == "### 결론\n대의원총회가 정합니다.\n\n### 근거 조항\n- 「가 세칙」 제45조: …"
+    assert polish(none_found) == none_found  # 기록 조회면 그 문장이 답이다
+    for empty in ("- 관련 처분 사례가 없습니다.", "- 관련 처분 사례 없음", "- 이 사안과 관련된 감사 기록은 찾지 못했습니다."):
+        md = f"### 결론\n됩니다.\n\n### 처분 내역\n{empty}\n\n### 근거 조항\n- …"
+        assert "처분 내역" not in polish(md, record=False), polish(md, record=False)
+    for keep in ("### 처분 내역\n- 24-1 중앙: 견책\n- 다른 처분 기록은 찾지 못했습니다.",
+                 "### 처분 내역\n- 견책 처분이 한 번 있었고 다른 기록은 찾지 못했습니다.",
+                 # 2026-12-13 리뷰: 실제 내역을 함께 적은 줄은 빈 줄이 아니다
+                 "### 처분 내역\n- 26-1 중앙 정기감사에서 미인준 사업 집행으로 예산 환수 처분을 받은 사례는 있으나, 간이영수증 관련 사례는 확인되지 않았습니다.",
+                 "### 처분 내역\n- 환수 처분 외에 다른 기록은 찾지 못했습니다.",
+                 "### 처분 내역\n- 총학생회장: 봉사장학금 반납 처분을 받았고 부총학생회장에 대한 처분은 없었습니다.",
+                 "### 처분 내역\n- 변상 조치 1건이 있었고 징계 기록은 없었습니다.",
+                 "### 처분 내역\n- 피선거권 박탈 사례가 기록되어 있으며 다른 기록은 확인되지 않았습니다.",
+                 "### 처분 내역\n- 확인한 감사 기록에서 봉사장학금 관련 처분은 직책 활용 부당 수혜에 대한 것이었습니다."):
+        assert polish(keep, record=False) == keep, polish(keep, record=False)
     import time
 
     # 긴 줄에서도 금방 끝난다(겹치는 무한 반복이 이어지면 16,000자에 44초가 걸렸다)
@@ -5574,6 +5614,17 @@ def _():
     assert _extract_followups(body + "\n\n**후속 질문:**\n- 가요?\n") == (body, ["가요?"])
     assert _extract_followups(body + "\n\n후속 질문을 확인해 주세요.\n<followups>\n- 가요?\n</followups>") == (body, ["가요?"])
     assert _extract_followups(body + "\n\n### 후속 질문\n1. 가요?\n2. 나요?\n") == (body, ["가요?", "나요?"])
+    # 2026-12-12: '후속 질문 3개를 아래에 붙입니다.' 같은 끝 줄도 빈말이다 — 물음표로 끝나는 줄은 남긴다
+    assert _extract_followups(body + "\n\n후속 질문 3개를 아래에 붙입니다.\n<followups>\n- 가요?\n</followups>") == (body, ["가요?"])
+    asked = body + "\n\n후속 질문으로 무엇을 하면 되나요?"
+    assert _extract_followups(asked) == (asked, [])
+    # '후속 질문'이 든 본문의 마지막 할 일 항목·본문 문장은 지우지 않는다
+    for last in ("\n3. 감사특별위원회의 후속 질문에는 48시간 안에 답변서를 제출하시기 바랍니다.",
+                 "\n2. 총회에서 대의원의 후속 질문에 답할 자료를 준비하시기 바랍니다.",
+                 "\n\n후속 질문에는 48시간 안에 답변서를 제출하시기 바랍니다."):
+        assert _extract_followups(body + last) == (body + last, []), _extract_followups(body + last)
+    # 머리에 짧은 서술이 붙은 후속 질문 목록도 떼어 낸다
+    assert _extract_followups(body + "\n\n후속 질문은 다음과 같습니다:\n- 가요?\n- 나요?\n") == (body, ["가요?", "나요?"])
     # 블록 안의 굵게·가로줄은 예전처럼 항목이 아니다('-'로 시작하는 줄만)
     assert _extract_followups(body + "\n<followups>\n**참고**\n- 가요?\n</followups>") == (body, ["가요?"])
     # 본문 가운데의 '후속 질문' 낱말·끝이 아닌 섹션은 그대로
