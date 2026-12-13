@@ -20,7 +20,7 @@ from typing import Annotated, TypedDict
 
 from langgraph.graph import END, StateGraph
 
-from app.agents import claude_agents, prompts
+from app.agents import advice, claude_agents, prompts
 from app.agents.polish import polish, polish_text
 from app.agents.schemas import (
     AuditorResult,
@@ -212,6 +212,56 @@ def _format_history(history: list[dict]) -> str:
             lines.append(f"    답변 결론: {_conclusion(answer)[:_OLD_ANSWER_CHARS]}")
     lines.append("</history>")
     return "\n".join(lines) + "\n\n"
+
+
+# 검토·감사 단계는 이력 없이 독립 질의만 보므로, 꼬리 질문마다 같은 권장("공식 공지 채널에도 함께 게시")을 새로 낸다.
+# 종합 단계가 그것을 옮겨 사용자가 되물어도 같은 권장이 턴마다 되풀이됐다(2026-12-13 재현). 앞 답변들의 '해야 할 일'
+# 항목을 따로 뽑아 넘기고, 같은 뜻의 권고는 버리게 한다(COORDINATOR_SYSTEM).
+# 그래도 effort low에서는 말만 바꿔 되풀이해, 끝난 답에서 코드로 한 번 더 거른다(advice.drop_repeated).
+_ADVICE_ITEMS = 12
+_ADVICE_CHARS = 160
+
+
+# 앞 할 일을 다시 적어 달라는 요청이면 되풀이가 답이다 — 거르지 않는다
+_RESTATE = re.compile(
+    r"(?<![가-힣])표로|체크리스트|한눈에|목록으로|리스트로|뭐였|"
+    r"(?:요약|정리|모아)[^?\n]{0,6}(?:줘|주세요|주실|해 ?봐|해 ?줄|해 ?주|하면)|"
+    r"다시[ \t]?(?:한[ \t]?번[ \t]?)?(?:알려|말해|적어|보여|정리)|(?:하라고|해야 한다고)[ \t]?했"
+)
+
+
+def _history_todos(history: list[dict]) -> list[str]:
+    """이력 답변들의 '### 해야 할 일' 항목 원문 (비교용 — 프롬프트·화면에 그대로 내보내지 않는다).
+
+    화면은 답을 앞 _RECENT_ANSWER_CHARS자만 보내므로, 그 길이에 닿은 답의 마지막 항목은 잘린 조각일 수 있어 버린다.
+    """
+    items: list[str] = []
+    for item in (history or [])[-HISTORY_TURNS:]:
+        answer = item.get("answer") or ""
+        items += advice.todo_items(answer, cut=len(answer) >= _RECENT_ANSWER_CHARS)
+    return items
+
+
+def _drop_repeated_todos(text: str, state: AgentState) -> str:
+    if _RESTATE.search(state.get("query") or ""):
+        return text
+    text, dropped = advice.drop_repeated(text, _history_todos(state.get("history") or []))
+    if dropped:
+        print(f"앞 답변과 같은 할 일 {dropped}개를 뺌")  # 개수만 — 내용은 남기지 않는다
+    return text
+
+
+def _previous_advice(history: list[dict]) -> str:
+    """이력 답변들의 '### 해야 할 일' 항목 (마스킹·구역 태그 무력화, 줄 하나씩). 없으면 빈 문자열."""
+    items: list[str] = []
+    for raw in _history_todos(history):
+        text = " ".join(_plain(mask_text(raw)).split())[:_ADVICE_CHARS]
+        if text and text not in items:
+            items.append(text)
+    items = items[-_ADVICE_ITEMS:]
+    if not items:
+        return ""
+    return "<previous_advice>\n" + "\n".join(f"- {t}" for t in items) + "\n</previous_advice>\n\n"
 
 
 def _fallback_query(query: str, history: list[dict]) -> str:
@@ -481,6 +531,7 @@ async def coordinator_node(state: AgentState) -> AgentState:
         # 이어지는 질문("그래도 같은가요?")에 답하려면 앞 답변을 알아야 한다. 판정 에이전트는 재작성된
         # 독립 질의만 보지만, 최종 답변은 대화의 한 턴이라 앞 대화를 함께 넘긴다 (마스킹·최근 6턴, _format_history).
         history=_format_history(state.get("history") or []),
+        previous_advice=_previous_advice(state.get("history") or []),
         # 재작성은 "그래도 같은가요?" 같은 가리킴 표현을 지우기 쉬워, 사용자가 쓴 원문을 함께 준다
         original_question=(
             f"\n<original_question>\n{_plain(original)}\n</original_question>\n" if original != query else ""
@@ -500,6 +551,7 @@ async def coordinator_node(state: AgentState) -> AgentState:
 
     def finish(text: str) -> str:
         fixed = _fix_audit_names(text, shown, state.get("citations") or [], state.get("history") or [])
+        fixed = _drop_repeated_todos(fixed, state)
         # 기록 조회가 아닌 질문의 '처분 사례는 확인되지 않았습니다'뿐인 처분 내역 섹션은 지운다. 분석 실패,
         # 라우터가 판례를 찾아야 한다고 본 질문("~로 처분받은 사례가 있나요?")이면 그 문장이 답일 수 있어 남긴다.
         record = (reviewer is None or reviewer.question_type == QuestionType.RECORD
