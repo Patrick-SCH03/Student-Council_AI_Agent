@@ -50,13 +50,20 @@ class ExtractOut(BaseModel):
     contribution_id: int | None = None  # 개선에 쓰도록 허락한 경우 — 확인 표에서 고친 값을 여기에 붙인다
 
 
-def _file_name(raw: str | None) -> str | None:
+def _file_name(raw: str | None, encoded: bool = True) -> str | None:
+    """올린 파일 이름 정리. 헤더는 퍼센트 인코딩이라 풀고, 옛 쿼리(encoded=False)는 FastAPI가 이미 풀어 준 값이다."""
     if not raw:
         return None
     from urllib.parse import unquote
 
-    name = unquote(raw).strip()
-    if not name or len(name) > 200:
+    # 줄바꿈·NUL 같은 제어 문자는 뺀다 — 이름은 프롬프트·개선용 자료에 실린다.
+    # 공백류(NBSP·전각 공백)는 지우지 않고 보통 공백으로 — 낱말이 붙지 않게 (리뷰 12-21)
+    text = unquote(raw) if encoded else raw
+    name = "".join(ch if ch.isprintable() else " " if ch.isspace() else "" for ch in text)
+    name = " ".join(name.split())
+    if not name:
+        return None  # 제어 문자뿐 — '파일 이름이 없어요'로
+    if len(name) > 200:
         raise HTTPException(status_code=422, detail="파일 이름이 너무 길어요.")
     return name
 
@@ -68,7 +75,7 @@ async def extract(
     user: dict = Depends(current_user),
 ) -> ExtractOut:
     # 파일 이름(사람 이름이 들어 있을 수 있다)은 X-File-Name 헤더(퍼센트 인코딩)로 받는다 — URL은 접속 기록에 남는다(법률 검토 12-03)
-    filename = _file_name(request.headers.get("x-file-name")) or filename
+    filename = _file_name(request.headers.get("x-file-name")) or _file_name(filename, encoded=False)
     if not filename:
         raise HTTPException(status_code=422, detail="파일 이름이 없어요.")
     if int(request.headers.get("content-length") or 0) > MAX_BYTES:

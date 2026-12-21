@@ -96,24 +96,38 @@ async def _mcp_call(tool: str, arguments: dict, timeout: float = 20) -> dict:
     """streamable HTTP MCP 한 번: initialize → tools/call. 결과 text(JSON)를 dict로."""
     headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
 
-    def body(r: httpx.Response) -> dict:
-        text = r.text
+    async def read_capped(r: httpx.Response) -> bytes:
+        # 바깥 서버 응답은 조금씩 읽다가 상한을 넘으면 끊는다 — 비정상적으로 큰 응답이 메모리를 채우지 않게 (인용 대조 결과는 수 KB)
+        raw = bytearray()
+        async for chunk in r.aiter_bytes():
+            raw += chunk
+            if len(raw) > MAX_MCP_BYTES:
+                raise ValueError("법령 MCP 응답이 너무 커요")
+        return bytes(raw)
+
+    async def body(r: httpx.Response) -> dict:
+        text = (await read_capped(r)).decode(r.encoding or "utf-8", errors="replace")
         if "event-stream" in r.headers.get("content-type", ""):
             text = "\n".join(line[5:] for line in text.splitlines() if line.startswith("data:"))
         return json.loads(text)
 
     async with httpx.AsyncClient(timeout=timeout) as client:
-        init = await client.post(LAW_MCP, headers=headers, json={
+        async with client.stream("POST", LAW_MCP, headers=headers, json={
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "student-council-ai", "version": "1"}},
-        })
-        init.raise_for_status()
-        if sid := init.headers.get("mcp-session-id"):
-            headers["Mcp-Session-Id"] = sid
-        r = await client.post(LAW_MCP, headers=headers, json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}})
-        r.raise_for_status()
-        result = body(r)["result"]
+        }) as init:
+            init.raise_for_status()
+            if sid := init.headers.get("mcp-session-id"):
+                headers["Mcp-Session-Id"] = sid
+            await read_capped(init)  # 내용은 안 쓴다 — 해석하지 않고 같은 상한으로 읽기만 (SSE 알림·빈 본문에도 안 깨지게)
+        call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
+        async with client.stream("POST", LAW_MCP, headers=headers, json=call) as r:
+            r.raise_for_status()
+            result = (await body(r))["result"]
         return json.loads(result["content"][0]["text"])
+
+
+MAX_MCP_BYTES = 1_000_000
 
 
 _CITE = re.compile(r"「([^」]{2,40})」\s*(제\s*\d+\s*조(?:의\s*\d+)?)")

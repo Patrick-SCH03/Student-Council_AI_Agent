@@ -14,13 +14,14 @@ import {
   AssistantBubble,
   CARD_SHADOW,
   Icon,
+  StopSquare,
   emptyAssistant,
   paths,
 } from "@/components/chat/parts";
 import { answerLabel } from "@/lib/answer";
 import { takeHandOff } from "@/lib/ask-handoff";
-import { SendArrow } from "@/components/shell/AskBox";
-import { INPUT_FIELD, INPUT_PILL, SEND_BUTTON } from "@/lib/ui";
+import { QuestionField, SendArrow } from "@/components/shell/AskBox";
+import { INPUT_PILL, SEND_BUTTON } from "@/lib/ui";
 
 const EXAMPLES = [
   "행사 물품 구매 시 증빙서류는 무엇을 준비해야 하나요?",
@@ -63,6 +64,8 @@ export default function AskPage() {
   // 진행 중 요청. '새 대화'가 이걸 끊어야 이전 답이 사라진 말풍선에 꽂히거나 busy가 남지 않는다
   const abortRef = useRef<AbortController | null>(null);
   const sendingRef = useRef(false); // 두 번 눌러도 질문을 한 번만 보낸다
+  // 사용자가 '답변 멈추기'로 끊은 요청 — '새 대화'로 끊은 것(말풍선이 없어짐)과 구분한다
+  const stoppedRef = useRef<AbortController | null>(null);
   const [mockMode, setMockMode] = useState(false);
   // 화면낭독기에 진행·완료를 알리는 문구 (토큰마다가 아니라 단계가 바뀔 때만)
   const [announce, setAnnounce] = useState("");
@@ -121,6 +124,14 @@ export default function AskPage() {
     sendingRef.current = false;
     setMessages([]);
     localStorage.removeItem(STORAGE_KEY);
+  };
+
+  // 받은 데까지는 남기고 요청을 끊는다. 서버는 끊긴 요청을 취소로 기록하고 그때까지의 호출은 한도에 센다.
+  const stop = () => {
+    const controller = abortRef.current;
+    if (!controller) return;
+    stoppedRef.current = controller;
+    controller.abort();
   };
 
   // 사용자가 직접 스크롤했을 때만 '따라가기'를 다시 판단한다. 코드가 일으킨 부드러운
@@ -203,10 +214,15 @@ export default function AskPage() {
       { id: assistantId, role: "assistant", state: emptyAssistant() },
     ]);
 
+    let tokens = "";
+    // result 또는 error 이벤트를 받았는지 — 받은 뒤 스트림이 닫히기 전 틈에 멈추기를 눌러도 끝난 답은 그대로 둔다
+    let finished = false;
+    const markStopped = () => {
+      setAnnounce("답변을 멈췄어요.");
+      updateAssistant(assistantId, { tokens, stage: null, stopped: true });
+    };
     try {
-      let tokens = "";
       let flushScheduled = false;
-      let finished = false; // result 또는 error 이벤트를 받았는지
       for await (const event of streamChat(query, history, controller.signal)) {
         if (event.type === "stage") {
           setAnnounce(event.label);
@@ -242,15 +258,22 @@ export default function AskPage() {
           updateAssistant(assistantId, { error: event.message, stage: null });
         }
       }
-      // 서버가 result 없이 스트림을 닫으면(상류 중단·프록시 절단) 분석 중 표시가 남는다
-      if (!finished && !controller.signal.aborted) {
+      if (!finished && stoppedRef.current === controller) {
+        markStopped();
+      } else if (!finished && !controller.signal.aborted) {
+        // 서버가 result 없이 스트림을 닫으면(상류 중단·프록시 절단) 분석 중 표시가 남는다
         updateAssistant(assistantId, {
           error: "응답이 중간에 끊겼어요. 잠시 후 다시 시도해 주세요.",
           stage: null,
         });
       }
     } catch (e) {
-      if (controller.signal.aborted) return; // 새 대화로 취소됨 — 말풍선은 이미 없다
+      if (stoppedRef.current === controller) {
+        if (!finished) markStopped();
+        return;
+      }
+      // 새 대화로 취소됨(말풍선은 이미 없다) 또는 답을 다 받은 뒤 닫히다 난 오류 — 끝난 답을 오류로 덮지 않는다
+      if (controller.signal.aborted || finished) return;
       updateAssistant(assistantId, {
         error:
           e instanceof ChatBlockedError
@@ -376,29 +399,21 @@ export default function AskPage() {
           }}
           className={INPUT_PILL}
         >
-          <input
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            aria-label="질문 입력"
-            placeholder="무엇이 궁금하세요?"
-            maxLength={1000}
-            className={INPUT_FIELD}
-          />
-          <button
-            type="submit"
-            disabled={busy || !input.trim()}
-            aria-label="질문 보내기"
-            className={SEND_BUTTON}
-          >
-            {busy ? (
-              <span aria-hidden className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-slate-500 border-t-white motion-reduce:animate-none" />
-            ) : (
+          <QuestionField value={input} onChange={setInput} onEnter={() => send(input)} label="질문 입력" />
+          {busy ? (
+            // 답을 받는 동안에는 보내기 자리가 멈추기 버튼이 된다
+            <button type="button" onClick={stop} aria-label="답변 멈추기" title="답변 멈추기" className={SEND_BUTTON}>
+              <StopSquare className="h-3.5 w-3.5" />
+            </button>
+          ) : (
+            <button type="submit" disabled={!input.trim()} aria-label="질문 보내기" className={SEND_BUTTON}>
               <SendArrow />
-            )}
-          </button>
+            </button>
+          )}
         </form>
         <p className="mt-2.5 text-center text-xs font-medium text-slate-500">
           AI 분석은 참고용이에요.
+          <span className="hidden sm:inline"> · Shift+Enter로 줄을 바꿔요</span>
         </p>
       </div>
     </div>

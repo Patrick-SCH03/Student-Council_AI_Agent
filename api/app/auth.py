@@ -20,6 +20,7 @@ from app.config import (
     AUTH_EMAIL_DOMAIN,
     CORS_ORIGINS,
     GOOGLE_CLIENT_ID,
+    LEGACY_SESSION_COOKIE,
     SESSION_COOKIE,
     SESSION_TTL_DAYS,
 )
@@ -112,7 +113,11 @@ def verify_google_token(
     if str(claims.get("hd") or "").lower() != domain or not email.endswith(f"@{domain}"):
         raise AuthError(f"인하대학교 메일(@{domain}) 계정으로 로그인해 주세요.")
     name = str(claims.get("name") or "").strip()[:60] or None
-    return {"sub": str(claims["sub"]), "email": email, "name": name}
+    # '한 번만 받기' 열쇠는 검증한 클레임으로 만든다 — 토큰 문자열은 끝에 '=='를 붙이는 식으로 서명 검증을 통과하는
+    # 다른 꼴이 있어, 원문 해시로는 같은 토큰의 재사용을 못 막는다(리뷰 12-21). Google 토큰에는 jti가 있다
+    once = f"{claims['sub']}|{claims['iat']}|{claims.get('jti') or claims['exp']}"
+    return {"sub": str(claims["sub"]), "email": email, "name": name, "exp": int(claims["exp"]),
+            "once": hashlib.sha256(once.encode()).hexdigest()}
 
 
 def _hash(token: str) -> str:
@@ -120,7 +125,10 @@ def _hash(token: str) -> str:
 
 
 def _session_token(request: Request) -> str | None:
-    token = request.cookies.get(SESSION_COOKIE)
+    # 옛 이름(sid)은 새 이름이 없을 때만 — 배포 전에 로그인한 사람이 다시 로그인하지 않아도 되게(최대 세션 수명 14일).
+    # v3.15.0(2026-12-21) 배포 뒤 14일이면 옛 세션이 모두 끝난다 — 2027-01-05 이후 릴리스에서 이 읽기를 지운다
+    # (남아 있는 동안은 새 쿠키가 없는 브라우저에서 __Host- 접두어의 쿠키 고정 방어가 sid로 비켜 간다)
+    token = request.cookies.get(SESSION_COOKIE) or request.cookies.get(LEGACY_SESSION_COOKIE)
     return token if token and 20 <= len(token) <= 200 else None
 
 
@@ -160,6 +168,8 @@ def _public(user: dict) -> dict:
 
 
 def _set_cookie(response: Response, token: str | None) -> None:
+    # 로그인·로그아웃 때 옛 이름 쿠키는 늘 지운다 (새 이름으로 갈아탐)
+    response.delete_cookie(LEGACY_SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
     if token is None:
         response.delete_cookie(SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
         return
@@ -175,7 +185,8 @@ def _set_cookie(response: Response, token: str | None) -> None:
 
 
 class GoogleLogin(BaseModel):
-    credential: str = Field(min_length=20, max_length=4096)
+    # JWT 세 조각(base64url, 덧붙임 없음)만 받는다 — 같은 토큰의 다른 꼴('==' 덧붙임 등)을 들이지 않게
+    credential: str = Field(min_length=20, max_length=4096, pattern=r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
 
 
 @router.post("/google")
@@ -189,6 +200,11 @@ def login_google(body: GoogleLogin, request: Request, response: Response) -> dic
         raise HTTPException(status_code=401, detail=str(e)) from e
     except AuthUnavailable as e:
         raise HTTPException(status_code=503, detail="Google 로그인 확인이 잠시 안 돼요. 조금 뒤에 다시 시도해 주세요.") from e
+    # ID 토큰은 한 번만 받는다 — 로그·확장 프로그램 등으로 새어 나간 토큰을 만료(1시간) 전에 다시 써도 세션이 나오지 않게.
+    # 화면은 로그인 버튼을 누를 때마다 Google에서 새 토큰을 받으므로 정상 사용자는 걸리지 않는다
+    until = datetime.fromtimestamp(info["exp"] + 120, timezone.utc).isoformat()
+    if not db.claim_id_token(info["once"], until):
+        raise HTTPException(status_code=401, detail="이미 쓴 로그인 정보예요. 다시 로그인해 주세요.")
     if db.is_blocked(info["sub"]):  # 막힌 계정은 로그인 기록(최근 로그인 시각)도 바꾸지 않는다
         raise HTTPException(status_code=403, detail="이용이 제한된 계정이에요. 사이드바의 '오류 신고·문의'로 알려 주세요.")
     user = db.upsert_user(info["sub"], info["email"], info["name"], _role_of(info["email"]))

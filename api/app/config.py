@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # 릴리스 태그와 같이 올린다. /api/health로 배포본이 어떤 버전인지 확인한다.
-APP_VERSION = "3.14.2"
+APP_VERSION = "3.15.0"
 
 # 질문 분류·규정 검토·감사 분석·종합 조정·문서 OCR은 Claude, 검색 임베딩은 Gemini(기본) 또는 Voyage가 맡는다.
 CLAUDE_API_KEY: str | None = os.getenv("CLAUDE_API_KEY") or os.getenv("ANTHROPIC_API_KEY") or None
@@ -109,6 +109,9 @@ RETENTION_DAYS: int = int(os.getenv("RETENTION_DAYS", "365"))
 # 동시에 LLM 파이프라인을 돌리는 요청 상한. 한도는 완료된 요청만 세므로,
 # 응답이 끝나기 전에 몰려오는 요청을 여기서 막는다 (비용 폭주 방지).
 MAX_INFLIGHT_TOTAL: int = int(os.getenv("MAX_INFLIGHT_TOTAL", "5"))
+# 업무 도구(문서 검토·사업계획서·법령 등) 전체의 하루 비용 상한(USD, 0이면 끔). 계정별 횟수 한도 위의 안전망 —
+# 평소 하루 몇 센트라 닿을 일이 없고, 계정 여럿·비싼 입력으로 비용이 튈 때만 멈춘다 (app/quota.py)
+TOOL_DAILY_USD: float = float(os.getenv("TOOL_DAILY_USD", "3"))
 # 이벤트 루프가 이 시간(초) 넘게 멈추면 프로세스를 끝내 Railway가 다시 띄우게 한다 (0이면 끔). app/main.py _watchdog
 # 감시가 10초마다 타이머를 다시 맞추므로, 10초 이하로 두면 멀쩡한 서버가 스스로 꺼진다 — 켤 때는 30초 아래로 내려가지 않는다
 HANG_EXIT_SECONDS: int = int(os.getenv("HANG_EXIT_SECONDS", "90"))
@@ -125,7 +128,12 @@ ADMIN_EMAILS: frozenset[str] = frozenset(
     e.strip().lower() for e in os.getenv("ADMIN_EMAILS", "").split(",") if e.strip()
 )
 SESSION_TTL_DAYS: int = int(os.getenv("SESSION_TTL_DAYS", "14"))
-SESSION_COOKIE: str = "sid"
+# __Host- 접두어: 브라우저가 Secure·Path=/·Domain 없음일 때만 받아 들여, 같은 사이트의 다른 하위 도메인이
+# 이 이름의 쿠키를 심거나 덮어쓰지 못한다(쿠키 고정 막기). 옛 이름 'sid'는 그 세션이 끝날 때까지(최대 14일) 읽기만 한다.
+SESSION_COOKIE: str = "__Host-sid"
+LEGACY_SESSION_COOKIE: str = "sid"
+# 규정 질문 한 건의 전체 시간 상한(초). 실측 평균 11초 — 단계별 재시도가 겹쳐 길어진 요청만 끊는다
+CHAT_TIMEOUT_SECONDS: int = max(60, int(os.getenv("CHAT_TIMEOUT_SECONDS", "180")))
 
 CORS_ORIGINS: list[str] = [
     o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",") if o.strip()

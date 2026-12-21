@@ -111,6 +111,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     expires_at  TEXT NOT NULL,
     revoked_at  TEXT
 );
+
+-- 이미 로그인에 쓴 Google ID 토큰(해시). 같은 토큰을 다시 보내면 받지 않는다 — 토큰 만료(1시간)까지만 둔다
+CREATE TABLE IF NOT EXISTS used_id_tokens (
+    token_hash  TEXT PRIMARY KEY,
+    expires_at  TEXT NOT NULL
+);
 """
 
 
@@ -122,8 +128,12 @@ def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(SQLITE_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000")
+    # WAL에서는 읽기가 쓰기를 기다리지 않는다 — 방문·지표 쓰기가 몰려도 한도 확인(읽기)이 막히지 않게.
+    # WAL은 파일에 남는 설정이라 처음 한 번만, synchronous는 연결마다 (WAL에서 NORMAL은 전원 차단 때 마지막 몇 건만 잃을 수 있다)
+    conn.execute("PRAGMA synchronous = NORMAL")
     if _initialized:
         return conn
+    conn.execute("PRAGMA journal_mode = WAL")
     # v3 개발 중 잠깐 쓴 이메일 기준 users 표(google_sub 없음)는 새 형태로 다시 만든다.
     # 운영에는 배포된 적 없는 표라 지워도 잃는 데이터가 없다.
     cols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
@@ -652,6 +662,8 @@ def snapshot(dest: str) -> None:
     """
     with _connect() as src, sqlite3.connect(dest) as dst:
         src.backup(dst)
+        # 사본은 파일 하나로 완결되게 — 원본의 WAL 표시를 그대로 두면 되살릴 때 -wal 파일을 찾는다
+        dst.execute("PRAGMA journal_mode = DELETE")
     dst.close()
 
 
@@ -744,6 +756,16 @@ def create_session(token_hash: str, user_id: int, expires_at: str) -> None:
             "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
             (token_hash, user_id, _now(), expires_at),
         )
+
+
+def claim_id_token(token_hash: str, expires_at: str) -> bool:
+    """로그인에 처음 쓰는 ID 토큰이면 기록하고 True, 이미 쓴 토큰이면 False (가로챈 토큰을 다시 쓰는 것 막기)."""
+    with _connect() as conn:
+        conn.execute("DELETE FROM used_id_tokens WHERE expires_at < ?", (_now(),))
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO used_id_tokens (token_hash, expires_at) VALUES (?, ?)", (token_hash, expires_at)
+        )
+        return cur.rowcount == 1
 
 
 def get_session_user(token_hash: str) -> dict | None:
@@ -971,6 +993,15 @@ def tool_cost() -> dict[str, float]:
             f"COALESCE(SUM(CASE WHEN {_TODAY} THEN cost_usd END), 0) AS today FROM metrics WHERE {_REVIEW}"
         ).fetchone()
     return dict(row)
+
+
+def tool_cost_today() -> float:
+    """오늘(한국 자정부터) 업무 도구 비용 합 — 운영자 점검 호출은 뺀다 (quota의 하루 전체 상한)."""
+    with _connect() as conn:
+        row = conn.execute(
+            f"SELECT COALESCE(SUM(cost_usd), 0) AS today FROM metrics WHERE {_TODAY} AND {_REVIEW} AND {_NOT_ADMIN}"
+        ).fetchone()
+    return float(row["today"])
 
 
 MENUS = ("plan", "review", "write", "audit", "checklist")  # 사이드바 업무 메뉴 (화면 주소와 같은 이름)

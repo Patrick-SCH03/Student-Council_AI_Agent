@@ -18,18 +18,23 @@ jobs:
       run:
         working-directory: api
     steps:
-      - uses: actions/checkout@v7
+      # 액션은 커밋 SHA로 고정한다 — 태그는 옮겨 붙일 수 있다(2026 trivy-action 등 태그 바꿔치기 사고)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: |
-            api/requirements.txt
-            api/requirements-lock.txt
+          cache-dependency-path: api/requirements-lock.txt
 
+      # 배포 이미지(Dockerfile)와 같은 방식 — 잠금 파일의 해시가 맞는 파일만 깐다
       - name: Install dependencies
-        run: pip install -r requirements.txt -c requirements-lock.txt
+        run: pip install --require-hashes -r requirements-lock.txt
+
+      - name: Lock file has hashes
+        run: python hash_lock.py --check
 
       # CLAUDE_API_KEY·GEMINI_API_KEY가 없으면 목업 모드로 동작하므로 비밀값 없이 검증 가능
       - name: Smoke test (mock mode)
@@ -46,9 +51,11 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm

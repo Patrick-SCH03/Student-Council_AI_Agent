@@ -220,49 +220,22 @@ export function DailyBars({
   );
 }
 
-export function TokenGate({
-  message,
-  onSubmit,
-}: {
-  message: string | null;
-  onSubmit: (token: string) => void;
-}) {
-  const [value, setValue] = useState("");
+/** 관리자 패널은 관리자 계정(ADMIN_EMAILS) 로그인으로만 연다.
+ *  예전엔 ADMIN_TOKEN을 입력받아 브라우저 저장소에 두었는데, 화면 스크립트 하나만 새어도 토큰(백업·색인 권한)이
+ *  함께 털린다 — 토큰은 스크립트(CLI)에만 쓴다 (보안 점검 2026-12-21). */
+export function AdminSignIn({ message }: { message: string | null }) {
   return (
     <div className="mx-auto mt-24 max-w-sm">
       <div className={`rounded-2xl border border-slate-200 bg-white p-6 ${CARD_SHADOW}`}>
-        <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
-          운영 대시보드
-        </h1>
-        <p className="mt-1 text-sm font-medium text-slate-500">
-          관리자 토큰을 입력하세요.
-        </p>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (value.trim()) onSubmit(value.trim());
-          }}
-          className="mt-4 flex flex-col gap-2"
+        <h1 className="text-lg font-extrabold tracking-tight text-slate-900">운영 대시보드</h1>
+        <p className="mt-1 text-sm font-medium text-slate-500">관리자 계정으로 로그인해 주세요.</p>
+        <a
+          href="/login?next=%2Fstats"
+          className="mt-4 block rounded-xl bg-indigo-600 px-4 py-2.5 text-center text-sm font-bold text-white transition hover:bg-indigo-700"
         >
-          <input
-            type="password"
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-            aria-label="관리자 토큰"
-            placeholder="ADMIN_TOKEN"
-            autoFocus
-            className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-indigo-400"
-          />
-          <button
-            type="submit"
-            className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-indigo-700"
-          >
-            확인
-          </button>
-        </form>
-        {message && (
-          <p className="mt-3 text-xs font-medium text-rose-700">{message}</p>
-        )}
+          로그인하러 가기
+        </a>
+        {message && <p className="mt-3 text-xs font-medium text-rose-700">{message}</p>}
       </div>
     </div>
   );

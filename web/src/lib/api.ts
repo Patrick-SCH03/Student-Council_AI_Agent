@@ -29,32 +29,21 @@ export function getVisitorId(): string | null {
 
 /* --- 관리자 인증 (운영 대시보드 전용) --------------------------------- */
 
-const ADMIN_TOKEN_KEY = "admin-token";
-
-export function getAdminToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem(ADMIN_TOKEN_KEY);
-}
-
-export function setAdminToken(token: string): void {
-  localStorage.setItem(ADMIN_TOKEN_KEY, token);
-}
-
-export function clearAdminToken(): void {
-  localStorage.removeItem(ADMIN_TOKEN_KEY);
-}
+// 옛 화면이 브라우저에 남긴 관리자 토큰 — 이제 쓰지 않으니 한 번 지운다 (토큰은 CLI 스크립트 전용)
+const LEGACY_ADMIN_TOKEN_KEY = "admin-token";
 
 export class AuthError extends Error {}
 
-/** 관리자 토큰(있으면)과 로그인 쿠키를 실어 요청하고, 인증 실패(401·503)는 AuthError로 구분한다.
- *  관리자 요청은 모두 이 함수를 거친다. 요청마다 토큰·인증 오류를 따로 처리하면
- *  같은 만료 토큰에 화면마다 다른 오류가 뜬다. */
+/** 관리자 계정 로그인 쿠키로 요청하고, 인증 실패(401·503)는 AuthError로 구분한다.
+ *  관리자 요청은 모두 이 함수를 거친다. 요청마다 인증 오류를 따로 처리하면
+ *  같은 만료 세션에 화면마다 다른 오류가 뜬다. */
 export async function adminFetch(path: string, init: RequestInit = {}): Promise<Response> {
-  const token = getAdminToken();
-  const headers = new Headers(init.headers);
-  if (token) headers.set("Authorization", `Bearer ${token}`);
-  // 토큰이 없으면 관리자 계정 로그인 세션(쿠키)으로 인증한다
-  const res = await fetch(`${API_BASE}${path}`, { ...init, headers, credentials: "include" });
+  try {
+    localStorage.removeItem(LEGACY_ADMIN_TOKEN_KEY);
+  } catch {
+    // 저장소 차단 환경
+  }
+  const res = await fetch(`${API_BASE}${path}`, { ...init, credentials: "include" });
   if (res.status === 401 || res.status === 503) {
     const body = await res.json().catch(() => null);
     throw new AuthError(body?.detail ?? "관리자 인증이 필요해요.");

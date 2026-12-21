@@ -91,7 +91,9 @@ async def read(
     if turn.locked():  # 본문(15MB)을 읽기 전에 돌려보낸다 — 한 계정이 수십 개를 쌓아 메모리를 잡지 못하게 (리뷰 L1)
         raise HTTPException(status_code=429, detail="파일은 한 번에 하나씩 읽어요. 앞 파일이 끝나면 다시 시도해 주세요.")
     try:
-        async with metered(user, "review-audit-read", READ_LIMIT, LIMIT_MESSAGE, free=(UnsupportedFile, ParserCrash, HTTPException)):
+        # 양식·정산서 읽기는 규칙 점검뿐(LLM 없음) — 하루 비용 상한에 걸리지 않는다
+        async with metered(user, "review-audit-read", READ_LIMIT, LIMIT_MESSAGE, free=(UnsupportedFile, ParserCrash, HTTPException),
+                           paid=False):
             data = await _body(request, MAX_BYTES, TOO_BIG)
             async with turn:
                 async with service._parse_slots:

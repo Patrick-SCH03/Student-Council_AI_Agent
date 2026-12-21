@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import json
 import re
 import secrets
@@ -16,13 +17,14 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from starlette.datastructures import MutableHeaders
 
-from app import admin, auth, contrib, db, events, ledger, notice, pricing
+from app import admin, auth, contrib, db, events, ledger, notice, pricing, ratelimit
 from app.agents.graph import HISTORY_TURNS, graph
 from app.agents.polish import StreamPolisher
 from app.agents.schemas import overall_risk
 from app.config import (
     ADMIN_TOKEN,
     APP_VERSION,
+    CHAT_TIMEOUT_SECONDS,
     CLAUDE_MODEL,
     CORS_ORIGINS,
     DEFAULT_LIMITS,
@@ -372,7 +374,21 @@ def _client_ip_hash(http_request: Request) -> str | None:
         ip = http_request.client.host
     if not ip:
         return None
-    return hashlib.sha256(f"{IP_HASH_SALT}:{ip}".encode()).hexdigest()[:32]
+    return hashlib.sha256(f"{IP_HASH_SALT}:{_ip_key(ip)}".encode()).hexdigest()[:32]
+
+
+def _ip_key(ip: str) -> str:
+    """한도를 셀 주소 단위. IPv6는 가입자 한 명이 보통 /64 하나를 통째로 받아 주소를 마음대로 바꿀 수 있으니
+    /64로 묶고, IPv4를 담은 IPv6(::ffff:1.2.3.4)는 IPv4로 본다. 주소 꼴이 아니면 원문 그대로."""
+    try:
+        addr = ipaddress.ip_address(ip.strip("[]"))
+    except ValueError:
+        return ip
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped:
+            return str(addr.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{addr}/64", strict=False))
+    return str(addr)
 
 
 # 진행 중인 요청 수 (키: "total" / "u:<visitor>" / "ip:<hash>").
@@ -525,58 +541,72 @@ async def chat(
         try:
             yield _sse({"type": "stage", "label": "질문을 살펴보고 있어요"})
 
-            async for mode, payload in graph.astream(
+            # 전체 시간 상한: 단계마다 재시도가 겹치면 한 요청이 몇 분씩 동시 실행 칸을 잡는다(평균 11초).
+            # 다음 이벤트를 기다리는 구간에만 건다 — yield(느린 클라이언트로 보내기)에 걸리면 취소가 서버 쪽 send로
+            # 떨어져 오류 이벤트·지표가 어긋난다 (리뷰 12-21). Python 3.12의 wait_for는 새 태스크를 만들지 않아
+            # LangGraph custom 스트림의 컨텍스트가 유지된다 — 3.11 이하로 내리면 이 부분을 다시 본다
+            deadline = time.monotonic() + CHAT_TIMEOUT_SECONDS
+            stream = graph.astream(
                 {"query": query, "history": history, "citations": []},
                 stream_mode=["updates", "custom"],
-            ):
-                if mode == "custom":
-                    # Claude 단계가 직접 흘리는 토큰·사용량
-                    if isinstance(payload, dict):
-                        if text := payload.get("token"):
-                            marks.setdefault("coordinator_first_token", time.time())
-                            if visible := polisher.feed(masker.feed(text)):
-                                yield _sse({"type": "token", "content": visible})
-                        if usage := payload.get("usage"):
-                            in_tok = int(usage.get("input_tokens", 0))
-                            out_tok = int(usage.get("output_tokens", 0))
-                            claude_usage["input_tokens"] += in_tok
-                            claude_usage["output_tokens"] += out_tok
-                            claude_usage["cost_usd"] += pricing.cost_usd(
-                                usage.get("model") or CLAUDE_MODEL, in_tok, out_tok,
-                                int(usage.get("cached_tokens", 0)),
-                            )
-                        if stage := payload.get("fallback"):
-                            fallbacks.append(str(stage))
-                    continue
-
-                # mode == "updates": {node_name: state_delta}
-                for node, delta in payload.items():
-                    marks[node] = time.time()
-                    if not isinstance(delta, dict):
+            )
+            try:
+                while True:
+                    try:
+                        mode, payload = await asyncio.wait_for(anext(stream), max(0.0, deadline - time.monotonic()))
+                    except StopAsyncIteration:
+                        break
+                    if mode == "custom":
+                        # Claude 단계가 직접 흘리는 토큰·사용량
+                        if isinstance(payload, dict):
+                            if text := payload.get("token"):
+                                marks.setdefault("coordinator_first_token", time.time())
+                                if visible := polisher.feed(masker.feed(text)):
+                                    yield _sse({"type": "token", "content": visible})
+                            if usage := payload.get("usage"):
+                                in_tok = int(usage.get("input_tokens", 0))
+                                out_tok = int(usage.get("output_tokens", 0))
+                                claude_usage["input_tokens"] += in_tok
+                                claude_usage["output_tokens"] += out_tok
+                                claude_usage["cost_usd"] += pricing.cost_usd(
+                                    usage.get("model") or CLAUDE_MODEL, in_tok, out_tok,
+                                    int(usage.get("cached_tokens", 0)),
+                                )
+                            if stage := payload.get("fallback"):
+                                fallbacks.append(str(stage))
                         continue
-                    for key, value in delta.items():
-                        if key == "citations":
-                            merged["citations"].extend(value or [])
-                        else:
-                            merged[key] = value
 
-                    if node == "router":
-                        route = delta.get("route", "regulation")
-                        yield _sse({
-                            "type": "stage",
-                            "label": _STAGE_LABELS.get(route, _STAGE_LABELS["regulation"]),
-                            "route": route,
-                        })
-                    elif node in ("reviewer", "auditor"):
-                        # 완료된 에이전트의 분석 내용을 즉시 전달해 부분 렌더링 지원
-                        agent_result = delta.get(node)
-                        yield _sse({
-                            "type": "agent_done",
-                            "agent": node,
-                            "data": mask_obj(agent_result.model_dump()) if agent_result else None,
-                        })
-                        if merged.get("reviewer") is not None and merged.get("auditor") is not None:
-                            yield _sse({"type": "stage", "label": "분석 결과를 종합하고 있어요"})
+                    # mode == "updates": {node_name: state_delta}
+                    for node, delta in payload.items():
+                        marks[node] = time.time()
+                        if not isinstance(delta, dict):
+                            continue
+                        for key, value in delta.items():
+                            if key == "citations":
+                                merged["citations"].extend(value or [])
+                            else:
+                                merged[key] = value
+
+                        if node == "router":
+                            route = delta.get("route", "regulation")
+                            yield _sse({
+                                "type": "stage",
+                                "label": _STAGE_LABELS.get(route, _STAGE_LABELS["regulation"]),
+                                "route": route,
+                            })
+                        elif node in ("reviewer", "auditor"):
+                            # 완료된 에이전트의 분석 내용을 즉시 전달해 부분 렌더링 지원
+                            agent_result = delta.get(node)
+                            yield _sse({
+                                "type": "agent_done",
+                                "agent": node,
+                                "data": mask_obj(agent_result.model_dump()) if agent_result else None,
+                            })
+                            if merged.get("reviewer") is not None and merged.get("auditor") is not None:
+                                yield _sse({"type": "stage", "label": "분석 결과를 종합하고 있어요"})
+            finally:
+                with contextlib.suppress(Exception):  # 시간 초과·끊김 뒤 그래프 쪽 정리 (이미 끝났으면 아무 일 없음)
+                    await stream.aclose()
 
             reviewer = merged.get("reviewer")
             auditor = merged.get("auditor")
@@ -658,7 +688,12 @@ async def chat(
             )
             recorded = True
             # 예외 원문(LLM 출력 조각·내부 경로가 섞일 수 있음)은 지표에만 남기고 사용자에겐 일반 문구
-            yield _sse({"type": "error", "message": "분석 중 오류가 생겼어요. 잠시 후 다시 시도해 주세요."})
+            message = (
+                "답변이 너무 오래 걸려 멈췄어요. 잠시 후 다시 시도해 주세요."
+                if isinstance(e, TimeoutError)
+                else "분석 중 오류가 생겼어요. 잠시 후 다시 시도해 주세요."
+            )
+            yield _sse({"type": "error", "message": message})
         finally:
             _inflight_add(inflight_keys, -1)
             if not recorded:
@@ -698,8 +733,10 @@ class FeedbackRequest(BaseModel):
 
 
 @app.post("/api/feedback", dependencies=[Depends(public_origin)])
-def submit_feedback(request: FeedbackRequest):
+def submit_feedback(request: FeedbackRequest, http_request: Request):
     """답변 만족도 수집 (공개 — 사용자가 누르는 버튼)."""
+    if not ratelimit.allow("feedback", _client_ip_hash(http_request), per_minute=20, per_day=300):
+        raise HTTPException(status_code=429, detail="잠시 후 다시 시도해 주세요.")
     if not FEEDBACK_ENABLED:
         raise HTTPException(status_code=503, detail="서명 키가 설정되지 않아 피드백을 받지 않아요.")
     expected = _feedback_token(request.analysis_id)
@@ -716,8 +753,11 @@ class TrackRequest(BaseModel):
 
 
 @app.post("/api/track", dependencies=[Depends(public_origin)])
-def track_visit(request: TrackRequest):
-    db.add_visit(request.visitor_id)
+def track_visit(request: TrackRequest, http_request: Request):
+    # 화면은 하루 한 번 보낸다 — 같은 네트워크(학교·기숙사 NAT)를 감안해도 넉넉한 상한.
+    # 넘으면 조용히 받기만 한다(방문 집계가 덜 셀 뿐 화면엔 영향 없음)
+    if ratelimit.allow("track", _client_ip_hash(http_request), per_minute=30, per_day=500):
+        db.add_visit(request.visitor_id)
     return {"ok": True}
 
 

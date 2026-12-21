@@ -29,10 +29,11 @@ export const BTN_PRIMARY = "bg-slate-950 text-white hover:bg-slate-800";
 export const BTN_SECONDARY = "border border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:text-slate-950";
 export const BTN_GHOST = "text-slate-500 hover:bg-slate-100 hover:text-slate-950";
 
-/** 알약 모양 질문 입력창과 둥근 보내기 버튼 (홈·규정 질문 공통) */
+/** 알약 모양 질문 입력창과 둥근 보내기 버튼 (홈·규정 질문 공통)
+ *  한 줄일 때는 알약(높이 60px의 반지름 30px), Shift+Enter로 줄이 늘면 둥근 사각형 — 버튼은 아래에 붙는다 */
 export const INPUT_PILL =
-  "flex items-center gap-2 rounded-full bg-white p-2 pl-6 shadow-[0_8px_30px_rgba(15,23,42,0.10)] ring-1 ring-slate-200 transition focus-within:ring-2 focus-within:ring-slate-900";
+  "flex items-end gap-2 rounded-[30px] bg-white p-2 pl-6 shadow-[0_8px_30px_rgba(15,23,42,0.10)] ring-1 ring-slate-200 transition focus-within:ring-2 focus-within:ring-slate-900";
 export const INPUT_FIELD =
-  "min-w-0 flex-1 bg-transparent py-2.5 text-[16px] font-medium sm:text-[15px] text-slate-800 placeholder-slate-400 outline-none";
+  "min-w-0 flex-1 resize-none bg-transparent py-2.5 text-[16px] font-medium leading-6 sm:text-[15px] text-slate-800 placeholder-slate-400 outline-none";
 export const SEND_BUTTON =
   "flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-slate-950 text-white transition hover:bg-slate-800 disabled:opacity-30";

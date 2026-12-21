@@ -3,11 +3,12 @@
 // 관리자 패널: 운영 관측 대시보드. 관리자 계정(ADMIN_EMAILS)으로 로그인하면 사이드바에 보이고 토큰 없이 열린다.
 // 문서·색인·백업 같은 위험한 관리 API는 여전히 ADMIN_TOKEN만 받는다.
 
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import { AuthError, adminFetch, clearAdminToken, clearAnswerCache, getAdminToken, setAdminToken } from "@/lib/api";
+import { useAuth } from "@/components/auth/AuthProvider";
+import { AuthError, adminFetch, clearAnswerCache } from "@/lib/api";
 import { fmt, usd } from "@/lib/format";
 
 import {
@@ -19,8 +20,8 @@ import {
   LimitSettings,
   RISK_STYLE,
   StageBreakdown,
+  AdminSignIn,
   StatTile,
-  TokenGate,
   fallbackTitle,
 } from "./parts";
 import EventsSettings from "./EventsSettings";
@@ -34,25 +35,25 @@ export default function StatsPage() {
   const [error, setError] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [needsAuth, setNeedsAuth] = useState(false);
-  // 로그아웃 뒤 늦게 도착한 응답이 화면을 되살리지 않도록 세션을 구분한다
-  const sessionRef = useRef(0);
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [answers, setAnswers] = useState<Record<number, Analysis | "loading" | "error">>({});
 
+  // 서버는 로그인 안 함·관리자 아님 모두 401이다 — 로그인한 계정의 역할로 이유를 가른다
+  const { user } = useAuth();
+  const notAdmin = !!user && user.role !== "admin";
+
   const load = useCallback(async () => {
-    const session = sessionRef.current;
     try {
       const res = await adminFetch("/api/stats");
       if (!res.ok) throw new Error(`서버 오류 (${res.status})`);
       const data = await res.json();
-      if (session !== sessionRef.current) return; // 그사이 로그아웃됨
       setStats(data);
       setError(null);
       setNeedsAuth(false);
     } catch (e) {
       if (e instanceof AuthError) {
-        setNeedsAuth(true);
-        setAuthError(getAdminToken() ? e.message : null);
+        setNeedsAuth(true); // 로그인 안 함·세션 만료 — 안내 문구만으로 충분하다
+        setAuthError(null);
         return;
       }
       setError(e instanceof Error ? e.message : "불러오기 실패");
@@ -114,13 +115,8 @@ export default function StatsPage() {
 
   if (needsAuth) {
     return (
-      <TokenGate
-        message={authError}
-        onSubmit={(token) => {
-          setAdminToken(token);
-          setAuthError(null);
-          load();
-        }}
+      <AdminSignIn
+        message={authError ?? (notAdmin ? "관리자 계정이 아니에요. 관리자 계정으로 다시 로그인해 주세요." : null)}
       />
     );
   }
@@ -154,21 +150,6 @@ export default function StatsPage() {
           >
             지표 CSV 내보내기
           </button>
-          {/* 토큰으로 들어왔을 때만 — 관리자 계정 세션은 계정 메뉴에서 로그아웃한다 */}
-          {getAdminToken() && (
-            <button
-              type="button"
-              onClick={() => {
-                sessionRef.current += 1;
-                clearAdminToken();
-                setNeedsAuth(true);
-                setStats(null);
-              }}
-              className="rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-500 transition hover:border-rose-200 hover:text-rose-700"
-            >
-              토큰 로그아웃
-            </button>
-          )}
         </div>
       </div>
 

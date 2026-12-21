@@ -158,6 +158,7 @@ export type AssistantState = {
   result: ChatResult | null;
   error: string | null;
   blocked: boolean; // 일일 한도 초과 (오류가 아닌 안내로 표시)
+  stopped?: boolean; // 사용자가 '답변 멈추기'를 눌렀다 — 받은 데까지만 보인다
   route: string | null;
 };
 
@@ -285,6 +286,11 @@ export function AgentDetail({
   );
 }
 
+/** 멈춤 네모 (답변 멈추기 버튼·멈춘 답 표시 공통) */
+export function StopSquare({ className = "h-3.5 w-3.5" }: { className?: string }) {
+  return <span aria-hidden className={`inline-block shrink-0 rounded-[3px] bg-current ${className}`} />;
+}
+
 export function Spinner({ className = "h-3.5 w-3.5" }: { className?: string }) {
   return (
     <span
@@ -303,7 +309,7 @@ export function AssistantBubble({
   isLast: boolean;
   onFollowup: (q: string) => void;
 }) {
-  const { stage, tokens, result, error, blocked, route } = state;
+  const { stage, tokens, result, error, blocked, route, stopped } = state;
   const [copied, setCopied] = useState(false);
   const reviewer = result?.reviewer ?? state.reviewer;
   const auditor = result?.auditor ?? state.auditor;
@@ -360,7 +366,7 @@ export function AssistantBubble({
               </div>
             )}
 
-            {route === "regulation" && !result && (
+            {route === "regulation" && !result && !stopped && (
               <div className="mb-4 flex flex-wrap gap-1.5 text-xs font-medium">
                 {[
                   { label: "규정 검토", done: !!reviewer, active: !reviewer },
@@ -405,6 +411,13 @@ export function AssistantBubble({
                   <span className="skeleton-line h-3.5 w-3/4" />
                 </div>
               )
+            )}
+
+            {stopped && (
+              <p className={`flex items-center gap-1.5 text-sm font-medium text-slate-500 ${streamingText ? "mt-3" : ""}`}>
+                <StopSquare className="h-3 w-3" />
+                {streamingText ? "답변을 여기서 멈췄어요." : "답변을 멈췄어요."}
+              </p>
             )}
 
             {(reviewer || auditor) && route !== "general" && (

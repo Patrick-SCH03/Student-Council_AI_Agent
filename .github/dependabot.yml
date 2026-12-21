@@ -1,0 +1,21 @@
+# 커밋 SHA로 고정한 GitHub 액션과 digest로 고정한 베이스 이미지는 저절로 올라가지 않는다 —
+# 한 달에 한 번 갱신 PR을 받아, 릴리스 때 확인하고 함께 묶는다. 새 버전은 나온 지 7일 지난 것만(바꿔치기 사고 대비).
+# 파이썬·npm 패키지는 security.yml(매일 pip-audit·npm audit)이 지킨다.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /api
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7

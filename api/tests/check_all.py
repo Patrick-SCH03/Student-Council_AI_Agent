@@ -6,6 +6,7 @@
 
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -985,6 +986,176 @@ def _():
     assert n == 1, n
 
 
+@case("IP 한도 단위: IPv6는 /64로 묶고, IPv4를 담은 IPv6는 IPv4로, 주소 꼴이 아니면 그대로")
+def _():
+    from starlette.requests import Request
+
+    k = main._ip_key
+    assert k("2001:db8:1:2:aaaa::1") == k("2001:db8:1:2:ffff::9") == "2001:db8:1:2::/64"
+    assert k("2001:db8:1:3::1") != k("2001:db8:1:2::1")
+    assert k("::ffff:203.0.113.7") == k("203.0.113.7") == "203.0.113.7"
+    assert k("[2001:db8::1]") == "2001:db8::/64"
+    assert k("unknown") == "unknown"
+
+    def ip_hash(xff: str) -> str | None:
+        return main._client_ip_hash(Request({"type": "http", "headers": [(b"x-forwarded-for", xff.encode())], "client": None}))
+
+    # 같은 /64 안에서 주소를 바꿔도 같은 열쇠 — 오른쪽 끝(프록시가 붙인) 항목만 본다
+    assert ip_hash("1.2.3.4, 2001:db8:9:9::1") == ip_hash("5.6.7.8, 2001:db8:9:9:abcd::2")
+    assert ip_hash("2001:db8:9:9::1") != ip_hash("2001:db8:9:a::1")
+
+
+@case("공개 기록 경로 속도 제한: 분·하루 상한, track은 넘으면 조용히 안 남기고 feedback은 429")
+def _():
+    from app import ratelimit
+
+    ratelimit.reset()
+    assert all(ratelimit.allow("t", "ip1", 3, 100, now=1000.0) for _ in range(3))
+    assert not ratelimit.allow("t", "ip1", 3, 100, now=1001.0)
+    assert ratelimit.allow("t", "ip2", 3, 100, now=1001.0)  # 다른 주소는 따로
+    assert ratelimit.allow("t", "ip1", 3, 100, now=1061.0)  # 1분 창이 지나면 다시
+    ratelimit.reset()
+    assert sum(ratelimit.allow("d", "ip", 1000, 5, now=2000.0 + i * 61) for i in range(8)) == 5  # 하루 상한
+    ratelimit.reset()
+    for i in range(35):  # 무작위 visitor_id로 몰아 보내도 분당 30행까지만
+        assert client.post("/api/track", json={"visitor_id": f"rl-visitor-{i:03d}"}).status_code == 200
+    with db._connect() as conn:
+        n = conn.execute("SELECT COUNT(*) FROM visits WHERE visitor_id LIKE 'rl-visitor-%'").fetchone()[0]
+    assert n == 30, n
+    ratelimit.reset()
+    codes = [client.post("/api/feedback", json={"analysis_id": 1, "helpful": True, "token": "x" * 32}).status_code
+             for _ in range(22)]
+    assert 429 not in codes[:20] and codes[-1] == 429, codes
+    ratelimit.reset()
+
+
+@case("규정 질문 전체 시간 상한: 넘으면 '너무 오래 걸려' 오류 이벤트로 끝나고 지표에 error로 남는다")
+def _():
+    import asyncio
+
+    class SlowGraph:
+        async def astream(self, *a, **kw):
+            yield ("updates", {"router": {"route": "regulation", "standalone_query": "q"}})
+            await asyncio.sleep(5)
+            yield ("updates", {"coordinator": {"final_markdown": "늦은 답"}})
+
+    with patch.object(main, "graph", SlowGraph()), patch.object(main, "CHAT_TIMEOUT_SECONDS", 0.3):
+        r = client.post("/api/chat", json={"query": "전체 시간 상한 테스트 질문"})
+    assert "너무 오래 걸려" in r.text and "늦은 답" not in r.text, r.text
+    with db._connect() as conn:
+        status = conn.execute("SELECT status FROM metrics ORDER BY id DESC LIMIT 1").fetchone()[0]
+    assert status == "error", status
+
+
+@case("업무 도구 하루 전체 비용 상한: 넘으면 관리자 외 429, 0이면 끔, 합계는 30초 캐시·운영자 호출 제외")
+def _():
+    from fastapi import HTTPException
+
+    from app import quota
+
+    member = {"id": 990001, "role": "member", "google_sub": "budget-sub"}
+    with patch.object(quota, "TOOL_DAILY_USD", 0.5), patch.object(db, "tool_cost_today", lambda: 0.6):
+        quota._budget_cache[:] = [0.0, 0.0]
+        try:
+            with quota.reserve(member, "review-budget-test", 100):
+                pass
+            raise AssertionError("상한을 넘었는데 통과")
+        except HTTPException as e:
+            assert e.status_code == 429, e
+        with quota.reserve({**member, "role": "admin"}, "review-budget-test", 100):
+            pass  # 관리자 점검은 막지 않는다
+        with quota.reserve(member, "review-budget-test", 100, paid=False):
+            pass  # LLM을 안 부르는 규칙 점검(정기감사 양식·정산서 읽기)은 막지 않는다
+    with patch.object(quota, "TOOL_DAILY_USD", 0):
+        assert not quota.over_daily_budget()
+    calls: list[int] = []
+
+    def cost() -> float:
+        calls.append(1)
+        return 0.0
+
+    with patch.object(quota, "TOOL_DAILY_USD", 1.0), patch.object(db, "tool_cost_today", cost):
+        quota._budget_cache[:] = [0.0, 0.0]
+        for t in (100.0, 110.0, 140.0):
+            quota.over_daily_budget(now=t)
+    assert len(calls) == 2, calls
+    quota._budget_cache[:] = [0.0, 0.0]
+    before = db.tool_cost_today()
+    common = dict(risk_level=None, status="ok", elapsed=0.1, input_tokens=1, output_tokens=1, query_preview="")
+    db.record_metric(route="review-budget-test", is_admin=True, cost_usd=5.0, **common)
+    db.record_metric(route="review-budget-test", is_admin=False, cost_usd=0.25, **common)
+    db.record_metric(route="regulation", is_admin=False, cost_usd=1.0, **common)  # 규정 질문 비용은 따로
+    assert abs(db.tool_cost_today() - (before + 0.25)) < 1e-9, (before, db.tool_cost_today())
+
+
+@case("SQLite: 운영 DB는 WAL, 백업 사본은 파일 하나로 완결(DELETE 모드)·무결성 ok")
+def _():
+    import sqlite3
+
+    with db._connect() as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    dest = os.path.join(_SCRATCH, "snapshot-mode.sqlite3")
+    if os.path.exists(dest):
+        os.remove(dest)
+    db.snapshot(dest)
+    conn = sqlite3.connect(dest)
+    try:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        conn.close()
+
+
+@case("법령 MCP 응답: 1MB를 넘으면 읽다가 끊고, 보통 응답(JSON·이벤트 스트림)은 그대로 푼다")
+def _():
+    import httpx
+
+    from app.law import service as law
+
+    real = httpx.AsyncClient
+
+    def run(reply: httpx.Response, init: httpx.Response | None = None):
+        def handler(req: httpx.Request) -> httpx.Response:
+            if json.loads(req.content)["method"] == "initialize":
+                return init or httpx.Response(200, json={"result": {}})
+            return reply
+
+        with patch.object(law.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)):
+            return _run(law._mcp_call("verify_citations", {}))
+
+    big = b'{"result": "' + b"x" * (law.MAX_MCP_BYTES + 10) + b'"}'
+    try:
+        run(httpx.Response(200, content=big, headers={"content-type": "application/json"}))
+        raise AssertionError("큰 응답을 그대로 읽었다")
+    except ValueError as e:
+        assert "너무 커요" in str(e), e
+    try:  # initialize 응답도 같은 상한
+        run(httpx.Response(200, json={"result": {}}),
+            init=httpx.Response(200, content=big, headers={"content-type": "application/json"}))
+        raise AssertionError("큰 initialize 응답을 그대로 읽었다")
+    except ValueError as e:
+        assert "너무 커요" in str(e), e
+    ok = json.dumps({"result": {"content": [{"text": json.dumps({"ok": 1})}]}})
+    assert run(httpx.Response(200, content=ok.encode(), headers={"content-type": "application/json"})) == {"ok": 1}
+    sse = f"event: message\ndata: {ok}\n\n".encode()
+    assert run(httpx.Response(200, content=sse, headers={"content-type": "text/event-stream"})) == {"ok": 1}
+    noisy_init = httpx.Response(200, content=b"data: {}\n\ndata: {\"note\": 1}\n\n", headers={"content-type": "text/event-stream"})
+    assert run(httpx.Response(200, content=ok.encode(), headers={"content-type": "application/json"}),
+               init=noisy_init) == {"ok": 1}  # initialize 본문은 해석하지 않는다
+
+
+@case("문서 검토 파일 이름의 제어 문자(줄바꿈·NUL)는 뺀다 — 헤더·옛 쿼리 모두")
+def _():
+    from app.review import api as rapi
+
+    assert rapi._file_name("a%0Ab%00c.pdf") == "a bc.pdf"  # 줄바꿈은 공백, NUL은 지움
+    assert rapi._file_name("%EC%98%88%EC%82%B0%20%EC%95%88.pdf") == "예산 안.pdf"
+    assert rapi._file_name("예산%C2%A0안%E3%80%80최종.pdf") == "예산 안 최종.pdf"  # NBSP·전각 공백 → 공백
+    assert rapi._file_name("%41사업.pdf", encoded=False) == "%41사업.pdf"  # 옛 쿼리는 두 번 풀지 않는다
+    assert rapi._file_name(None) is None
+    assert rapi._file_name("%00%0A") is None  # 제어 문자뿐이면 이름 없음으로
+
+
 @case("문서 삭제 중 청크 삭제가 실패해도 재시도로 복구된다")
 def _():
     db.add_document("synthetic-doc", "synthetic.pdf", 1)
@@ -1444,6 +1615,8 @@ def _google_token_kit():
             "email_verified": True,
             "hd": "inha.edu",
             "name": "테스트",
+            # Google ID 토큰마다 다른 jti — 없으면 같은 초에 만든 토큰이 똑같아져 '한 번만 받기'에 걸린다
+            "jti": secrets.token_hex(8),
         }
         claims.update(over)
         claims = {k: v for k, v in claims.items() if v is not None}
@@ -1471,7 +1644,8 @@ def _():
 
     pub = lambda _t: _KEY.public_key()  # noqa: E731
     ok = verify_google_token(_make_token(), key_resolver=pub)
-    assert ok == {"sub": "1234567890", "email": "member@inha.edu", "name": "테스트"}, ok
+    assert {k: ok[k] for k in ("sub", "email", "name")} == {"sub": "1234567890", "email": "member@inha.edu", "name": "테스트"}, ok
+    assert isinstance(ok["exp"], int) and ok["exp"] > time.time(), ok
     other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     import jwt as _jwt
 
@@ -1509,12 +1683,28 @@ def _():
         assert c.get("/api/auth/me").status_code == 401
         bad = c.post("/api/auth/google", json={"credential": _make_token(hd=None, email="a@gmail.com")}, headers=_ORIGIN)
         assert bad.status_code == 401 and "inha.edu" in bad.json()["detail"], bad.text
-        r = c.post("/api/auth/google", json={"credential": _make_token()}, headers=_ORIGIN)
+        token = _make_token()
+        r = c.post("/api/auth/google", json={"credential": token}, headers=_ORIGIN)
         assert r.status_code == 200, r.text
+        # 같은 ID 토큰을 다시 보내면(가로챈 토큰 재사용) 세션을 주지 않는다
+        again = _https_client().post("/api/auth/google", json={"credential": token}, headers=_ORIGIN)
+        assert again.status_code == 401, again.text
+        # 서명 검증을 통과하는 다른 꼴('==' 덧붙임)로 보내도 같은 토큰이다 — 꼴 검사(422)와 클레임 열쇠(401)로 막는다
+        variant = _https_client().post("/api/auth/google", json={"credential": token + "=="}, headers=_ORIGIN)
+        assert variant.status_code in (401, 422), variant.text
+        from app import auth as _a
+        assert _a.verify_google_token(token + "==", key_resolver=lambda _t: _KEY.public_key())["once"] == \
+            _a.verify_google_token(token, key_resolver=lambda _t: _KEY.public_key())["once"]
         set_cookie = r.headers.get("set-cookie", "").lower()
-        for attr in ("httponly", "secure", "samesite=lax"):
+        for attr in ("httponly", "secure", "samesite=lax", "__host-sid=", "path=/"):
             assert attr in set_cookie, set_cookie
-        first = c.cookies.get("sid")
+        assert "domain=" not in set_cookie, set_cookie  # __Host- 접두어는 Domain이 있으면 브라우저가 버린다
+        sid = auth.SESSION_COOKIE
+        first = c.cookies.get(sid)
+        # 배포 전 이름(sid)으로 든 세션도 그대로 읽는다 — 새 이름이 없을 때만
+        legacy = _https_client()
+        legacy.cookies.set(auth.LEGACY_SESSION_COOKIE, first)
+        assert legacy.get("/api/auth/me").status_code == 200
         me = c.get("/api/auth/me")
         assert me.status_code == 200 and me.json()["user"] == {"email": "member@inha.edu", "name": "테스트", "role": "member",
                                                             "contribute": False, "contribute_asked": False}, me.text
@@ -1524,16 +1714,16 @@ def _():
         assert first not in hashes and auth._hash(first) in hashes
         # 다시 로그인하면 옛 세션은 폐기된다 (세션 고정 방지)
         c.post("/api/auth/google", json={"credential": _make_token()}, headers=_ORIGIN)
-        assert c.cookies.get("sid") != first
+        assert c.cookies.get(sid) != first
         stale = _https_client()
-        stale.cookies.set("sid", first)
+        stale.cookies.set(sid, first)
         assert stale.get("/api/auth/me").status_code == 401
         # 로그아웃: Origin 없으면 거부, 있으면 세션 폐기
         assert c.post("/api/auth/logout").status_code == 403
-        current = c.cookies.get("sid")
+        current = c.cookies.get(sid)
         assert c.post("/api/auth/logout", headers=_ORIGIN).status_code == 200
         replay = _https_client()
-        replay.cookies.set("sid", current)
+        replay.cookies.set(sid, current)
         assert replay.get("/api/auth/me").status_code == 401
         # ADMIN_EMAILS의 계정은 admin 역할
         a = _https_client()
