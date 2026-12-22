@@ -2438,6 +2438,43 @@ def _():
         usage.note_quietly({"id": uid, "google_sub": "menuuser", "role": "member"}, "plan-edit")
 
 
+@case("방문자별 규정 질문: 어제까지 횟수만 세고, 방문자 번호 원문·질문 내용·날짜·계정·관리자·업무 도구 기록은 나가지 않는다")
+def _():
+    from datetime import datetime, timedelta, timezone
+
+    def put(visitor, days_ago, route="regulation", status="ok", admin=0):
+        ts = (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
+        with db._connect() as conn:
+            conn.execute("INSERT INTO metrics (ts, route, status, query_preview, visitor_id, is_admin) VALUES (?, ?, ?, '비밀 질문 내용', ?, ?)",
+                         (ts, route, status, visitor, admin))
+
+    try:
+        with patch.object(db, "VISITOR_ROWS", 10_000):
+            before = db.visitor_questions(30)
+            for args in (("vq-first", 40), ("vq-first", 9), ("vq-first", 8), ("vq-first", 1), ("vq-first", 1, "regulation", "error"),
+                         ("vq-second", 2), ("vq-old", 45), ("vq-admin", 1, "regulation", "ok", 1), ("user:987654", 1, "review-extract"),
+                         (None, 1), ("", 1)):
+                put(*args)
+            after = db.visitor_questions(30)
+            put("vq-first", 0)  # 오늘 질문은 화면을 바꾸지 않는다 — '최근 질의'와 맞춰 볼 수 없게
+            put("vq-today", 0)
+            assert db.visitor_questions(30) == after
+        assert after["visitors"] - before["visitors"] == 2 and after["uses"] - before["uses"] == 5, after
+        assert after["returning"] - before["returning"] == 1
+        known = {r["no"] for r in before["rows"]}
+        first, second = sorted((r for r in after["rows"] if r["no"] not in known), key=lambda r: r["no"])
+        assert {**first, "no": 0} == {"no": 0, "uses": 4, "uses_7d": 2, "days": 3, "errors": 1}, first
+        assert {**second, "no": 0} == {"no": 0, "uses": 1, "uses_7d": 1, "days": 1, "errors": 0}, second
+        # 화면으로 나가는 값: 번호 원문·내용·날짜가 없다
+        body = client.get("/api/stats", headers=AUTH).json()["visitor_questions"]
+        assert set(body) == {"visitors", "returning", "uses", "rows"} and body["rows"]
+        assert all(set(r) == {"no", "uses", "uses_7d", "days", "errors"} for r in body["rows"]), body["rows"][:2]
+        assert "vq-" not in json.dumps(body) and "비밀" not in json.dumps(body, ensure_ascii=False)
+    finally:
+        with db._connect() as conn:
+            conn.execute("DELETE FROM metrics WHERE query_preview = '비밀 질문 내용'")
+
+
 @case("메뉴 사용 기록: 서버 허용 목록이 화면의 양식·점검표 주제·감사 칸과 같다")
 def _():
     import re

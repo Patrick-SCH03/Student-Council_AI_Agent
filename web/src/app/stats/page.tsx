@@ -29,6 +29,7 @@ import MembersPanel from "./MembersPanel";
 import NoticeSettings from "./NoticeSettings";
 import MenuUsage from "./MenuUsage";
 import ToolUsage from "./ToolUsage";
+import VisitorQuestions from "./VisitorQuestions";
 
 export default function StatsPage() {
   const [stats, setStats] = useState<Stats | null>(null);
@@ -332,6 +333,8 @@ export default function StatsPage() {
       <div className="mt-4">
         <MembersPanel onAuthError={handleAdminError} />
       </div>
+
+      {stats.visitor_questions && <VisitorQuestions data={stats.visitor_questions} />}
 
       <div className={`mt-4 overflow-x-auto rounded-2xl border border-slate-200 bg-white ${CARD_SHADOW}`}>
         <p className="px-5 pt-4 text-sm font-bold text-slate-800">

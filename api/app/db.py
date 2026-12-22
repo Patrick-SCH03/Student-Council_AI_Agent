@@ -1095,6 +1095,35 @@ def menu_usage(days: int = 30, daily_days: int = 14) -> dict:
     return {"menus": out, "daily": [{"date": d, "by": dict(c)} for d, c in sorted(daily.items())]}
 
 
+VISITOR_ROWS = 30
+
+
+def visitor_questions(days: int = 30) -> dict:
+    """방문자(브라우저가 만든 임의 번호)별 규정 질문 횟수 — 어제까지, 관리자 질문은 뺀다.
+
+    규정 질문은 익명으로 약속했다: 번호 원문·질문 내용·날짜는 내보내지 않고 계정과도 잇지 않는다. 오늘 질문을 넣거나 마지막 날짜를
+    보이면 같은 화면의 '최근 질의'(내용·시각)와 맞춰 어느 방문자의 질문인지 드러난다(리뷰 2026-12-22). 화면 번호는 남은 기록의 차례다.
+    """
+    with _connect() as conn:
+        rows = [dict(r) for r in conn.execute(
+            "WITH q AS (SELECT id, visitor_id, status, date(ts, '+9 hours') AS day "
+            f"FROM metrics WHERE COALESCE(visitor_id, '') != '' AND {_NOT_REVIEW} AND {_NOT_ADMIN}), "
+            "p AS (SELECT *, day >= date('now', '+9 hours', :days) AS in_range, day >= date('now', '+9 hours', '-7 days') AS recent "
+            "FROM q WHERE day < date('now', '+9 hours')), "
+            "v AS (SELECT ROW_NUMBER() OVER (ORDER BY MIN(id)) AS no, SUM(in_range) AS uses, SUM(recent) AS uses_7d, "
+            f"COUNT(DISTINCT CASE WHEN in_range THEN day END) AS days, SUM(in_range AND {_FAILED}) AS errors "
+            "FROM p GROUP BY visitor_id) "
+            "SELECT * FROM v WHERE uses > 0 ORDER BY uses DESC, no",
+            {"days": f"-{max(days, 1)} days"},
+        ).fetchall()]
+    return {
+        "visitors": len(rows),
+        "returning": sum(r["days"] >= 2 for r in rows),  # 이틀 이상 질문한 사람
+        "uses": sum(r["uses"] for r in rows),
+        "rows": rows[:VISITOR_ROWS],
+    }
+
+
 def purge_sessions(inactive_days: int) -> dict[str, int]:
     """만료됐거나 폐기한 지 7일 지난 세션, 그리고 inactive_days 동안 로그인하지 않은 계정을 지운다 (기동 시).
 

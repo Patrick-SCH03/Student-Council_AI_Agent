@@ -232,6 +232,7 @@ def get_stats(days: int = 14):
     stats["tools"] = db.tool_usage(30)
     stats["finding_codes"] = db.finding_stats(30)
     stats["menus"] = db.menu_usage(30)
+    stats["visitor_questions"] = db.visitor_questions(30)
     # 요청별 비용이 있는 행은 그 값을, 도입 전 행은 토큰 합으로 추정해 더한다 (USD만 쓴다)
     legacy_usd = _legacy_cost_usd(stats["totals"]["legacy_input_tokens"], stats["totals"]["legacy_output_tokens"])
     today_legacy_usd = _legacy_cost_usd(stats["today"]["legacy_input_tokens"], stats["today"]["legacy_output_tokens"])

@@ -81,6 +81,8 @@ export type Stats = {
   finding_codes?: import("./ToolUsage").FindingRow[];
   // 사이드바 업무 메뉴별 사용 현황 (최근 30일, 관리자 계정 제외 — MenuUsage.tsx)
   menus?: import("./MenuUsage").MenuStats;
+  // 방문자별 규정 질문 횟수 (어제까지 30일, 관리자 제외 — VisitorQuestions.tsx)
+  visitor_questions?: import("./VisitorQuestions").VisitorStats;
 };
 
 export const FALLBACK_STAGE_NOTES: Record<string, string> = {
