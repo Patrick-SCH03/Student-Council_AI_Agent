@@ -33,10 +33,11 @@ from app.agents.schemas import (
 from app.config import MOCK_MODE
 from app.privacy import brief, find_private_name, hide_student_ids, mask_text
 from app.prompt_text import plain as _plain
-from app.rag import citation_graph, store
+from app.rag import citation_graph, guides, store
 
 # 코퍼스가 커지면서 상위 5개로는 규정 조항이 감사보고서에 밀려나므로,
 # 유형별로 나눠 충분히 확보한다.
+GUIDE_PINS = 3  # 넓은 '할 일' 질문에서 검색 결과 앞에 놓을 조항 청크 수
 K_REGULATION = 6  # 회칙·세칙
 K_AUDIT = 5  # 감사보고서(선례)
 # 감사 에이전트는 감사보고서가 주 근거이고 규정은 판단 기준으로만 참고하므로
@@ -137,9 +138,20 @@ def _fix_audit_names(markdown: str, shown: list[dict], cited: list[Citation], hi
             return "감사보고서"  # 그 학기 보고서는 보여 줬지만 기구가 안 맞거나 여럿 — 다른 보고서 이름으로 굳히지 않는다
         return f"「{only}」" if only else "감사보고서"
 
-    return _AUDIT_NAME.sub(repl, markdown)
+    def fill(m: re.Match) -> str:
+        """프롬프트의 자리표시를 그대로 옮긴 「(학기) 중앙 정기감사 보고서」 — 보여 준 보고서 중 기구가 맞는 하나로."""
+        if not re.search(r"보고서|감사\s*결과", m.group(1)):
+            return m.group(0)
+        org = re.split(r"[\s_]", re.sub(r"\(기구\)", "", m.group(1)).strip() + " ", maxsplit=1)[0]
+        # 인용한 보고서 안에서만 고른다 — 기구가 같아도 다른 학기 보고서 이름으로 굳히면 안 된다
+        same = [s for s in map(_display_name, audit_cited) if _org_match(org, _term_org(s)[1])]
+        name = same[0] if len(same) == 1 else only
+        return f"「{name}」" if name else "감사보고서"
+
+    return _AUDIT_NAME.sub(repl, _AUDIT_BLANK.sub(fill, markdown))
 
 
+_AUDIT_BLANK = re.compile(r"「\(학기\)([^」\n]{1,60})」")
 _AUDIT_KIND = re.compile(r"감사|보고서|공고")
 
 
@@ -262,6 +274,60 @@ def _previous_advice(history: list[dict]) -> str:
     if not items:
         return ""
     return "<previous_advice>\n" + "\n".join(f"- {t}" for t in items) + "\n</previous_advice>\n\n"
+
+
+def _broad_query(state: AgentState) -> str:
+    """넓은 '할 일' 질문으로 알아본 글 (재작성한 질문이 먼저, 재작성이 말을 바꿨으면 원문). 아니면 빈 글."""
+    return next((q for q in (state.get("standalone_query"), state["query"]) if q and guides.wanted_articles(q)), "")
+
+
+def _duty_articles(state: AgentState) -> str:
+    """넓은 '할 일' 질문의 조항 원문. 검토·감사의 요약만 받으면 기한과 할 일이 빠진다."""
+    query = _broad_query(state)
+    found = store.guide_articles(query) if query else []
+    if not found:
+        return ""
+    return "<duty_articles>\n" + "\n\n".join(
+        f"[조항 {i}] 「{_plain(_display_name(d))}」\n{_plain(t)}" for i, (d, t) in enumerate(found, 1)) + "\n</duty_articles>\n\n"
+
+
+def _practice(state: AgentState) -> str:
+    """규정에 없는 부분을 채울 관행·실무: 넓은 '할 일' 질문이거나, 정한 조항을 찾지 못한 질문일 때.
+    종합 단계에만 준다 — 관행이 위반 판정에 쓰이면 안 된다."""
+    notes = guides.practice_notes(_broad_query(state))
+    reviewer = state.get("reviewer")
+    # 행위의 위반 여부·과거 기록을 묻는 질문에는 관행을 얹지 않는다. 화면이 보내는 이력은 앞 1,200자뿐이라 참고를 이미 줬는지
+    # 알 수 없으므로, 같은 말을 턴마다 되풀이하지 않게 첫 질문에만 준다
+    if (not notes and reviewer and not state.get("history") and reviewer.question_type == QuestionType.RULE
+            and reviewer.risk_level == RiskLevel.LOW and guides.says_no_rule(reviewer.reasoning)):
+        notes = guides.GENERAL_PRACTICE
+    return "<practice>\n" + "\n".join(f"- {n}" for n in notes) + "\n</practice>\n\n" if notes else ""
+
+
+_PRACTICE_SECTION = re.compile(
+    r"^[ \t]{0,3}(?:#{2,4}[ \t]*(?:\*\*)?실무[ \t]?참고[^\n]*|\*\*실무[ \t]?참고:?\*\*[ \t]*:?[ \t]*)(?:\n|\Z)(.*?)"
+    # 다음 제목(#·굵은 한 줄)이나 후속 질문 앞까지
+    r"(?=^[ \t]{0,3}#{2,4}[ \t]|^[ \t]{0,3}\*\*[^*\n]{1,20}\*\*[ \t]*:?[ \t]*$|^[ \t]{0,3}<followups>|\Z)", re.M | re.S
+)
+PRACTICE_NOTICE = "규정에 정해진 의무는 아니고, 학생회에서 흔히 하는 방식입니다."
+
+
+_CONCLUSION = re.compile(r"^###\s*결론[^\n]*\n(.*?)(?=^###\s|\Z)", re.M | re.S)
+
+
+def _label_practice(text: str, state: AgentState) -> str:
+    """'실무 참고' 칸에는 규정이 아니라는 한 줄을 늘 붙인다. 넓은 '할 일' 질문이거나 결론이 '정한 조항이 없다'일 때만
+    남기고, 규정으로 답이 나온 질문이면 지운다."""
+    given = bool(_practice(state))
+    if given and not _broad_query(state):
+        conclusion = _CONCLUSION.search(text)
+        given = bool(conclusion and guides.concludes_no_rule(conclusion.group(1)))
+
+    def repl(m: re.Match) -> str:
+        body = m.group(1).replace(PRACTICE_NOTICE, "").strip()
+        return f"### 실무 참고\n{PRACTICE_NOTICE}\n\n{body}\n\n" if given and body else ""
+
+    return _PRACTICE_SECTION.sub(repl, text)
 
 
 def _fallback_query(query: str, history: list[dict]) -> str:
@@ -403,6 +469,12 @@ async def _search(query: str) -> dict:
         print(f"벡터 검색 실패, 키워드 검색만으로 진행: {brief(e)}")
         degraded = True
         reg_hits, audit_brief, audit_full = await searches(None, True)
+    # 범위가 넓은 '무엇을 해야 하나요?'는 검색만으로 조항이 모이지 않아, 유형별 조항을 앞에 놓는다
+    if pins := await asyncio.to_thread(store.guide_hits, query):
+        pinned = {(h["doc_id"], h["chunk_index"]) for h in pins[:GUIDE_PINS]}
+        rest = [h for h in reg_hits if (h["doc_id"], h["chunk_index"]) not in pinned]
+        # 유형을 잘못 짚었을 때도 답할 수 있게 검색 결과를 4개는 남긴다 (나머지 조항 원문은 종합 단계가 따로 받는다)
+        reg_hits = pins[:GUIDE_PINS] + rest[: K_REGULATION - 2]
     # 한 사안에 대한 처분이 여러 건이면 보고서에 연속으로 나열된다.
     # 인접 청크를 붙여야 목록 일부만 답변되는 일을 막을 수 있다.
     audit_full = await asyncio.to_thread(
@@ -532,6 +604,7 @@ async def coordinator_node(state: AgentState) -> AgentState:
         # 독립 질의만 보지만, 최종 답변은 대화의 한 턴이라 앞 대화를 함께 넘긴다 (마스킹·최근 6턴, _format_history).
         history=_format_history(state.get("history") or []),
         previous_advice=_previous_advice(state.get("history") or []),
+        practice=await asyncio.to_thread(_duty_articles, state) + _practice(state),
         # 재작성은 "그래도 같은가요?" 같은 가리킴 표현을 지우기 쉬워, 사용자가 쓴 원문을 함께 준다
         original_question=(
             f"\n<original_question>\n{_plain(original)}\n</original_question>\n" if original != query else ""
@@ -552,6 +625,7 @@ async def coordinator_node(state: AgentState) -> AgentState:
     def finish(text: str) -> str:
         fixed = _fix_audit_names(text, shown, state.get("citations") or [], state.get("history") or [])
         fixed = _drop_repeated_todos(fixed, state)
+        fixed = _label_practice(fixed, state)
         # 기록 조회가 아닌 질문의 '처분 사례는 확인되지 않았습니다'뿐인 처분 내역 섹션은 지운다. 분석 실패,
         # 라우터가 판례를 찾아야 한다고 본 질문("~로 처분받은 사례가 있나요?")이면 그 문장이 답일 수 있어 남긴다.
         record = (reviewer is None or reviewer.question_type == QuestionType.RECORD
@@ -568,7 +642,23 @@ async def coordinator_node(state: AgentState) -> AgentState:
         body = e.partial.split("<followups>")[0].rstrip()
         return {"final_markdown": finish(body) + PARTIAL_ANSWER_NOTICE, "partial": True}
     # 스트리밍으로 이미 나간 글은 화면이 끝날 때 이 글로 바꿔 끼운다(parts.tsx) — 캐시·기록도 이 글
-    return {"final_markdown": finish(markdown)}
+    final = finish(markdown)
+    return {"final_markdown": final, "citations": await asyncio.to_thread(_duty_citations, state, final)}
+
+
+def _duty_citations(state: AgentState, markdown: str) -> list[Citation]:
+    """넓은 질문의 조항 원문은 종합 단계만 받는다 — 답이 인용한 규정이 검토·감사의 근거에 없으면 근거 목록에 더한다."""
+    query = _broad_query(state)
+    have = {_name_key(c.source_file) for c in state.get("citations") or []}
+    answer, flat = _name_key(markdown), re.sub(r"\s+", "", markdown)
+    out: list[Citation] = []
+    for source, text in store.guide_articles(query) if query else []:
+        key, number = _name_key(source), re.match(r"제\s*\d+\s*조(?:의\s*\d+)?", text)
+        if key not in have and key in answer and number and re.sub(r"\s+", "", number.group(0)) in flat:
+            have.add(key)
+            snippet = re.sub(r"\s+", " ", text)
+            out.append(Citation(source_file=source, snippet=snippet[:160] + ("…" if len(snippet) > 160 else "")))
+    return out
 
 
 PARTIAL_ANSWER_NOTICE = (

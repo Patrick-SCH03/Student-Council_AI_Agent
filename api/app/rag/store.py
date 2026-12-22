@@ -20,6 +20,7 @@ from app.config import (
     MOCK_MODE,
     VOYAGE_API_KEY,
 )
+from app.rag import guides
 
 # 목업(256차원)과 실제 임베딩은 호환되지 않고, 임베딩 모델마다 벡터 공간이 달라 컬렉션 이름에 모델을 넣는다.
 # 모델을 바꾸면 새 컬렉션이 비어 있으므로 문서를 다시 색인한다 (옛 컬렉션은 기동 시 정리).
@@ -394,6 +395,29 @@ _SEMESTER_RES = (
 _UNIT_END = r"(?=[^가-힣]|$|(?:은|는|이|가|의|에|에서|에서는|을|를|도|만|과|와|으로|로)(?![가-힣]))"  # 기구 이름 뒤엔 조사만
 
 
+# 단과대학·독립학부 이름. 대의원회가 없던 학기에는 중앙 감사가 함께 감사해 '중앙' 보고서에 결과가 실린다
+_COLLEGE_RE = re.compile(
+    r"(?<![가-힣])(?:공과|경영|경제통상|자연과학|사범|문과|사회과학|의과|간호|예술체육|미래융합|소프트웨어융합)대학" + _UNIT_END
+    + r"|(?<![가-힣])(?:국제|바이오시스템융합|아태물류)학부" + _UNIT_END
+)
+
+
+# 줄여 부르는 이름과 보고서마다 다른 표기
+_COLLEGE_ALIASES = {
+    "공대": "공과대학", "경영대": "경영대학", "자연대": "자연과학대학", "자연과학대": "자연과학대학", "사범대": "사범대학",
+    "사대": "사범대학", "문과대": "문과대학", "사과대": "사회과학대학", "사회과학대": "사회과학대학", "의대": "의과대학",
+    "간호대": "간호대학", "예체대": "예술체육대학", "미융대": "미래융합대학", "미래융합대": "미래융합대학",
+    "소융대": "소프트웨어융합대학", "소프트융합대학": "소프트웨어융합대학", "아태물류": "아태물류학부",
+}
+_COLLEGE_ALIAS_RE = re.compile(
+    r"(?<![가-힣])(" + "|".join(sorted(_COLLEGE_ALIASES, key=len, reverse=True)) + r")" + _UNIT_END
+)
+
+
+def _full_college_names(text: str) -> str:
+    return _COLLEGE_ALIAS_RE.sub(lambda m: _COLLEGE_ALIASES[m.group(1)], text)
+
+
 def named_audit_docs(query: str, source_files) -> set[str]:
     """질문이 학기('2024학년도 1학기'·'24-1')로 가리킨 감사 문서 이름들. 기구 이름('중앙'·'문과대학')도 있으면 그 기구만.
 
@@ -401,6 +425,7 @@ def named_audit_docs(query: str, source_files) -> set[str]:
     24-2·23-1 중앙 보고서에 밀리던 일(평가 audit-central-2024)을 문서 이름으로 바로잡는다. 학기가 없으면 빈 집합 —
     기구 이름만으로는 넓히지 않는다('중앙'은 '중앙운영위원회' 같은 말에도 들어 있다).
     """
+    query = _full_college_names(query)
     semesters = {f"{m.group(1)}-{m.group(2)}" for pat in _SEMESTER_RES for m in pat.finditer(query)}
     if not semesters:
         return set()
@@ -408,6 +433,9 @@ def named_audit_docs(query: str, source_files) -> set[str]:
     units = {s: re.split(r"[_ ]", s[5:], maxsplit=1)[0] for s in docs}
     # 기구 이름이 다른 말의 일부면 안 된다: '항공과대학'의 '공과대학', '중앙선거관리위원회'·'중앙운영위원회'의 '중앙'
     said = {u for u in units.values() if u and re.search(rf"(?<![가-힣]){re.escape(u)}{_UNIT_END}", query)}
+    if not said and _COLLEGE_RE.search(query):
+        # 결과가 그 학기 중앙 보고서에 있는데 옛 학기의 그 단과대학 보고서가 앞서던 것 (2026-12-22)
+        return {s for s, u in units.items() if u == "중앙" and "정기" in s} or docs
     return {s for s, u in units.items() if u in said} if said else docs
 
 
@@ -540,8 +568,18 @@ def search(
     if doc_type == "audit":
         named = named_audit_docs(query, _get_bm25().get("sources", ()))
         if named:
-            for rank, (text, m) in enumerate(_keyword_search(query, pool, doc_type, named)):
+            # 중앙 보고서에 함께 실린 단과대학이면 그 이름이 든 조각이 먼저다(질문의 '감사·처분·학생회'는 모든 조각에 있다)
+            college = _COLLEGE_RE.search(_full_college_names(query))
+            name = college.group(0) if college and all("_중앙_" in s for s in named) else ""
+            rows = _keyword_search(query, pool, doc_type, named)
+            if name:
+                squashed = [(r, _full_college_names(re.sub(r"\s+", "", r[0]))) for r in _keyword_search(name, 50, doc_type, named)]
+                in_name = [r for r, text in squashed if name in text]
+                rows, name = (in_name, name) if in_name else (rows, "")
+            for rank, (text, m) in enumerate(rows):
                 _add((m.get("doc_id"), m.get("chunk_index")), text, m, rank)
+                if name:  # 옛 학기 그 단과대학 보고서는 벡터·키워드 두 순위를 다 받으므로 여기도 두 번 센다
+                    _add((m.get("doc_id"), m.get("chunk_index")), text, m, rank)
 
     ranked = sorted(fused.values(), key=lambda e: e["score"], reverse=True)
     ordered = _diversify(ranked, k, max_per_source)
@@ -559,6 +597,24 @@ def search(
             }
         )
     return hits
+
+
+def guide_hits(query: str) -> list[dict]:
+    """'새로 회장이 됐는데 뭘 해야 해?' 같은 넓은 질문에 함께 보여 줄 조항 청크 (아니면 빈 목록, 임베딩 호출 없음)."""
+    articles = guides.wanted_articles(query)
+    if not articles:
+        return []
+    index = _get_bm25()
+    return guides.pick_chunks(articles, index["docs"], index["metas"])
+
+
+def guide_articles(query: str) -> list[tuple[str, str]]:
+    """넓은 '할 일' 질문의 조항 본문 (파일 이름, 글). 아니면 빈 목록."""
+    articles = guides.wanted_articles(query)
+    if not articles:
+        return []
+    index = _get_bm25()
+    return guides.article_texts(articles, index["docs"], index["metas"])
 
 
 def expand_neighbors(hits: list[dict], radius: int = 1, top_n: int | None = None) -> list[dict]:

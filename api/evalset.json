@@ -6,7 +6,7 @@
       "query": "행사 물품 구매 시 증빙서류는 무엇을 준비해야 하나요?",
       "expect_route": "regulation",
       "expect_sources": ["재정·회계 세칙"],
-      "expect_keywords": ["증빙", "지출"],
+      "expect_keywords": ["증빙|증명서류", "지출"],
       "expect_risk": ["낮음"]
     },
     {
@@ -518,6 +518,61 @@
       "expect_route": "regulation",
       "expect_sources": ["재정·회계 세칙"],
       "expect_keywords": ["5만"]
+    },
+    {
+      "id": "receipt-kinds-unit",
+      "query": "감사때 필요한 영수증 어떤 거야?",
+      "expect_route": "regulation",
+      "expect_sources": ["재정·회계 세칙"],
+      "expect_keywords": ["5만", "20만", "총학생회"],
+      "expect_risk": ["낮음"]
+    },
+    {
+      "id": "leave-assembly-vote",
+      "query": "선거권이 없는 휴학생도 학생총회에 참석해서 표결은 가능해?",
+      "expect_route": "regulation",
+      "expect_sources": ["중앙학생회칙"],
+      "expect_keywords": ["찾지 못|찾을 수 없|확인되지 않|확인하지 못", "총투표|제92조"],
+      "expect_risk": ["낮음", "보통"]
+    },
+    {
+      "id": "audit-college-in-central",
+      "query": "2026년 1학기 경영대학 학생회는 감사에서 어떤 처분을 받았나요?",
+      "expect_route": "regulation",
+      "expect_sources": ["26-1_중앙"],
+      "expect_keywords": ["예산집행정지|예산 집행 정지|예산집행 정지"]
+    },
+    {
+      "id": "no-rule-practice",
+      "query": "과방 사용 규칙이 규정에 정해져 있나요?",
+      "expect_route": "regulation",
+      "expect_sources": [],
+      "expect_keywords": ["찾지 못|찾을 수 없|확인되지 않|확인하지 못", "실무 참고"],
+      "expect_risk": ["낮음"]
+    },
+    {
+      "id": "broad-new-president",
+      "query": "새로 학생회장에 임명된 이후에 해야할 게 뭐가 있을까",
+      "expect_route": "regulation",
+      "expect_sources": ["중앙학생회칙", "재정·회계 세칙"],
+      "expect_keywords": ["사령", "30일", "인계", "실무 참고"],
+      "expect_risk": ["낮음"]
+    },
+    {
+      "id": "broad-treasurer",
+      "query": "학생회 총무 맡았는데 뭐부터 해야 돼?",
+      "expect_route": "regulation",
+      "expect_sources": ["재정·회계 세칙"],
+      "expect_keywords": ["계좌", "3년", "실무 참고"],
+      "expect_risk": ["낮음"]
+    },
+    {
+      "id": "broad-audit-prep",
+      "query": "정기감사 준비 어떻게 시작해요?",
+      "expect_route": "regulation",
+      "expect_sources": ["감사에 관한 세칙"],
+      "expect_keywords": ["14일", "실무 참고"],
+      "expect_risk": ["낮음"]
     }
   ]
 }

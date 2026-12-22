@@ -6,7 +6,7 @@ import re
 # (보안 점검 2026-12-02). 우리 태그 이름만 바꿔서 '<표 1>' 같은 보통 글은 그대로 둔다.
 _TAG = re.compile(
     r"<(?=[\s\u00ad\u200b-\u200f\u2060\ufeff]{0,32}/?[\s\u00ad\u200b-\u200f\u2060\ufeff]{0,32}(?:documents?|source|content|question|question_type|history|original_question|"
-    r"regulations|audit_records|reviewer_analysis|auditor_analysis|followups|previous_advice|"
+    r"regulations|audit_records|reviewer_analysis|auditor_analysis|followups|previous_advice|practice|duty_articles|"
     r"filename|already|request|feedback|minutes|meeting_date|finding)\b)",
     re.IGNORECASE,
 )

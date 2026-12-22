@@ -5818,6 +5818,13 @@ def _():
     # 다른 말 속의 기구 이름은 기구로 보지 않는다 — 그 학기 전체로
     assert store.named_audit_docs("24-1 중앙운영위원회 감사", names) == sem24
     assert store.named_audit_docs("2024년 1학기 항공과대학 감사", names) == sem24
+    # 그 학기에 따로 낸 보고서가 없는 단과대학은 함께 감사한 중앙 정기감사 보고서에서 찾는다
+    assert store.named_audit_docs("24-1 경영대학 감사 결과", names) == {"24-1_중앙_정기감사_보고서.pdf"}
+    assert store.named_audit_docs("2024년 1학기 국제학부는 어떤 처분을 받았나요?", names) == {"24-1_중앙_정기감사_보고서.pdf"}
+    assert store.named_audit_docs("25-2 경영대학 감사", names) == {"25-2 총학생회_특별감사_보고서.pdf"}  # 중앙 보고서가 없으면 그 학기 전체
+    assert store.named_audit_docs("24-1 경영대 감사 결과", names) == {"24-1_중앙_정기감사_보고서.pdf"}  # 줄여 부른 이름
+    assert store.named_audit_docs("24-1 문과대 감사", names) == {"24-1_문과대학_정기감사_보고서.pdf"}
+    assert store._full_college_names("의대의원 총회와 의대 학생회") == "의대의원 총회와 의과대학 학생회"
     for none in ("중앙 감사 처분 내역", "2024학년도 예산 1,000원", "제24-1조 위반 사례", "2024-1-15 총회 감사",
                  "예산 24-1,000원", "24-1차 회의", "회의록 24-2쪽"):
         assert store.named_audit_docs(none, names) == set(), none
@@ -5902,6 +5909,24 @@ def _():
     assert gr._fix_audit_names("「24-1 문과대학 정기감사 보고서」", both, one, []) == "감사보고서"
 
 
+@case("감사보고서 이름: 프롬프트의 자리표시 「(학기) 중앙 …」를 그대로 옮기면 보여 준 보고서 이름으로 채운다")
+def _():
+    from app.agents.graph import _fix_audit_names
+    from app.agents.schemas import Citation
+
+    shown = [{"source_file": "26-1_중앙_정기감사_보고서.pdf"}, {"source_file": "24-1_문과대학_정기감사_보고서.pdf"}, {"source_file": "가 세칙.pdf"}]
+    cite = [Citation(source_file=h["source_file"], snippet="…") for h in shown]
+    text = "- 「(학기) 중앙 정기감사 보고서」(어느 학생회 건): …"
+    assert _fix_audit_names(text, shown, cite, []) == "- 「26-1 중앙 정기감사 보고서」(어느 학생회 건): …"
+    two = [*cite, Citation(source_file="25-2_중앙_정기감사_보고서.pdf", snippet="…")]
+    assert _fix_audit_names(text, shown, two, []) == "- 감사보고서(어느 학생회 건): …"
+    assert _fix_audit_names("「(학기) (기구) 정기감사 보고서」에 따르면", shown, cite, []) == "감사보고서에 따르면"
+    # 기구가 같아도 인용하지 않은 다른 학기 보고서 이름으로 굳히지 않는다
+    assert _fix_audit_names("「(학기) 문과대학 정기감사 보고서」", shown, cite[:1], []) == "「26-1 중앙 정기감사 보고서」"
+    for keep in ("「가 세칙」 제1조(학기)", "「(학기) 예산안 및 결산안」을 제출합니다.", "「(학기) 감사자료 제출 양식」"):
+        assert _fix_audit_names(keep, shown, cite, []) == keep
+
+
 @case("답변 형식 안전망: 절차 질문의 '처분 내역: 해당 없음' 섹션은 지우고(기록 조회의 '찾지 못했습니다'는 남김), 본문 끝 '### 후속 질문' 목록·빈 '후속 질문:' 줄은 후속 질문으로 옮긴다")
 def _():
     from app.agents.polish import polish
@@ -5969,6 +5994,250 @@ def _():
     # 본문 가운데의 '후속 질문' 낱말·끝이 아닌 섹션은 그대로
     mid = "### 결론\n후속 질문이 있으면 다시 물어 주세요.\n\n### 근거 조항\n- …"
     assert _extract_followups(mid) == (mid, [])
+
+
+@case("넓은 '할 일' 질문(새 회장·총무·인계·행사·총회·모집·감사 준비): 유형별 조항과 관행을 함께 주고, 한 가지만 묻는 질문은 그대로 검색한다")
+def _():
+    from app.rag import guides
+
+    def wanted(q):
+        return [head for _doc, head in guides.wanted_articles(q)]
+
+    for q, head in (
+        ("새로 학생회장에 임명된 이후에 해야할 게 뭐가 있을까", "제4조(구성의공개)"),
+        ("과회장 됐는데 뭐부터 해야 돼?", "제20조(예산안의제출)"),
+        ("학생회 총무 맡았는데 뭘 해야 하나요?", "제32조(지출증명)"),
+        ("임기 끝나기 전에 뭐 해야 돼?", "제43조(사무인계)"),
+        ("행사 준비할 때 뭐부터 해야 해?", "제39조(사업안)"),
+        ("총회 준비할 때 뭐부터 해야 해?", "제29조의2(공고)"),
+        ("집행부 임원 모집하려는데 어떻게 시작해?", "제47조(학생회임원의임용)"),
+        ("정기감사 준비 어떻게 시작해요?", "제30조(감사자료의제출)"),
+    ):
+        assert head in wanted(q), (q, wanted(q))
+        assert guides.practice_notes(q) and len(wanted(q)) <= guides.MAX_PINS
+    # 총학생회 인수위원회는 총학생회 질문에만
+    assert "제65조(인수위원회의설치)" in wanted("총학생회장 당선되면 뭐부터 해야 해?")
+    assert "제65조(인수위원회의설치)" not in wanted("단과대 학생회장 당선되면 뭐부터 해야 해?")
+    for q in ("감사때 필요한 영수증 어떤 거야?", "학생회장이 선출되지 않으면 어떻게 하나요?", "예산안은 언제까지 제출해야 하나요?",
+              "학생회비로 회식비 사용이 가능한가요?", "중앙선관위원 됐는데 뭐부터 해야 해?", "전공 학생회장이 중임할 수 있나요?",
+              "24-1 문과대학 감사에서 어떤 처분을 받았나요?"):
+        assert not wanted(q) and not guides.practice_notes(q), (q, wanted(q))
+    # 교차 리뷰(2026-12-22) 반례: 자리가 비었거나 대행인 경우, 선거 준비, 이미 한 행동의 평가, 한 가지만 묻는 질문
+    for q in (
+        "회장이 공석이 되면 뭘 해야 해?",
+        "학생회장이 선출 안 됐는데 뭐 해야 해?",
+        "학생회장이 사퇴하게 되면 뭘 해야 하나요?",
+        "회장이 안 뽑혔는데 어떻게 시작해?",
+        "부회장이 권한대행 맡게 됐는데 뭘 할 수 있어?",
+        "임원이 휴학하게 됐는데 뭐 해야 해?",
+        "차기 회장 선거 어떻게 준비해?",
+        "새 학생회 선거 일정 순서 알려줘",
+        "당선인 공고에는 뭘 적어야 해?",
+        "총무가 공금을 개인 계좌로 옮겼는데 뭐가 문제야?",
+        "MT 진행할 때 술 사면 뭐가 문제돼?",
+        "회장 됐는데 겸직해도 뭐 문제없어?",
+        "감사 자료 안 내면 뭐가 돼?",
+        "사업 시작일이 총회 3일 이내면 뭐가 문제야?",
+        "총무부장 임명 순서가 어떻게 되나요?",
+        "개강총회 열려면 뭐부터 준비해?",
+        "감사 때문에 뭐가 달라졌어?",
+    ):
+        assert not wanted(q) and not guides.practice_notes(q), (q, wanted(q))
+    # 재검토(2026-12-22) 반례: 무효·포기·연장, 이미 벌어진 일의 처리
+    for q in (
+        "회장이 탄핵 되면 뭐가 달라져?",
+        "학생회장 자리가 비게 됐는데 뭐부터 해야 해?",
+        "회장이 자퇴하게 됐는데 뭘 해야 하나요?",
+        "회장이 제적 됐는데 뭐 해야 돼?",
+        "부회장이 그만두게 됐는데 뭐부터 해야 해?",
+        "회장 후보가 없게 됐는데 뭐 해야 해?",
+        "회장이 군대 가게 됐는데 뭘 해야 해?",
+        "임원이 징계받게 됐는데 뭐 해야 하나요?",
+        "회장 당선 무효가 됐는데 뭐부터 해야 해?",
+        "회장이 해임됐는데 뭘 해야 해?",
+        "차기 회장 인준 순서 알려줘",
+        "새 학생회 출범식 순서 어떻게 짜?",
+        "내년 임기 연장하려면 뭐 해야 해?",
+        "당선인이 등록 포기하면 뭐 해야 해?",
+        "회장이 연락이 안 됐는데 뭘 해야 해?",
+        "대표가 불참하게 됐는데 뭐 해야 해?",
+        "학생회비 처음 걷는데 뭐부터 해야 해?",
+        "임원 된 지 1년인데 봉사장학금 뭐 받아?",
+        "감사 때 지적받은 거 이의신청하려면 뭐부터 해야 해?",
+        "행사 진행 중에 예산이 모자라면 뭘 해야 해?",
+        "총무가 통장을 잃어버렸는데 뭘 해야 해?",
+        "행사 진행하다 다친 사람 나오면 뭐 해야 해?",
+        "축제 준비하다가 업체가 잠수탔는데 뭐 해야 돼?",
+        "MT 준비 중인데 술값 학생회비로 뭐까지 사?",
+        "감사 자료 늦게 내면 뭐가 달라져?",
+        "사업 진행 안 하고 돈만 쓰면 뭐가 걸려?",
+        "회계 담당이 현금으로 30만원 뽑았는데 뭐 해야 해?",
+        "총무인데 개인카드로 먼저 결제했어 뭐 해야 해?",
+        "감사 때 허위 자료 내면 뭐 받아?",
+        "행사 준비하면서 수의계약 맺었는데 뭐 걸리는 거 있어?",
+        "예산 담당인데 항목 전용하려면 뭐 해야 해?",
+    ):
+        assert not wanted(q), (q, wanted(q))
+    # 반례를 막느라 흔한 말투('뭐부터 해야 되나요?')를 놓치면 안 된다
+    for q in (
+        "회장 됐는데 뭐부터 해야 되나요?",
+        "학생회장 됐는데 이제 뭘 하면 되나요?",
+        "총무 맡았는데 뭐 해야 되는 거야?",
+        "행사 준비 어떻게 해야 되나요?",
+        "정기감사 준비 어떻게 해야 되는지 알려주세요",
+        "회장 됐는데 문제 없게 하려면 뭐 챙겨야 해?",
+        "선거 끝나고 회장 됐는데 뭐부터 해야 해?",
+        "보궐선거로 당선됐는데 뭐 해야 해?",
+        "단독 후보로 당선됐는데 이제 뭐 해야 하나요?",
+        "회장 됐는데 뭘 할 수 있고 뭘 해야 하는지 알려줘",
+        "총무 됐는데 뭐부터 하면 될까요?",
+        "학생회장 당선됐는데 뭐부터 해도 되나요?",
+        "이번에 과대 됐는데 뭐 해야 함?",
+        "학생회 처음인데 뭐부터 해야 하나요",
+        "회계 처음 맡았는데 뭐부터 해야 돼?",
+        "국장 자리를 맡게 됐는데 뭐부터 해야 하나요?",
+        "부회장으로 일하게 됐는데 뭐부터 해야 해?",
+        "학생회장 임기 시작 전에 뭘 준비해야 되나요?",
+        "감사 준비 뭐부터 해야 되나요?",
+        "총회 준비 어떻게 해야 되는 거예요?",
+        "축제 기획하는데 어떤 순서로 해야 되는지 모르겠어요",
+        "임원 모집 공고 올리려는데 뭐부터 해야 해?",
+        "행사 준비할 때 공고는 뭐부터 해야 해?",
+        "회장 됐는데 뭐부터 해야 할지 문제네요",
+        "회장 됐습니다 무엇을 해야 하는지요",
+    ):
+        assert wanted(q) and guides.practice_notes(q), q
+    # 단과대학·학과의 학생총회에는 중앙 학생총회 조항을 고정하지 않는다, 총학생회장의 임면권(제58조)은 총학생회 질문에만
+    assert not wanted("단과대 학생총회 소집하려면 뭐부터 해야 해?") and not wanted("과 학생총회 열 때 뭐 준비해?")
+    assert "제58조(임원의임면)" in wanted("총학생회 국원 모집 어떻게 준비해?")
+    assert "제58조(임원의임면)" not in wanted("총대의원회 집행국원 모집하려는데 뭐부터 해야 해?") + wanted("국원 모집 어떻게 해야 하나요?")
+    # 말투가 달라도 알아본다
+    for q, head in (
+        ("총무 맡았는데 뭐부터 하면 되나요?", "제31조(수입·지출방법의제한)"),
+        ("보궐선거로 당선됐는데 뭐부터 해야 해?", "제20조(예산안의제출)"),
+        ("학생회 처음인데 뭐부터 해야 해?", "제4조(구성의공개)"),
+        ("엠티 가려는데 뭐 준비해야 해?", "제39조(사업안)"),
+        ("국원 모집 어떻게 해야 하나요?", "제47조(학생회임원의임용)"),
+        ("인수인계 받을 때 뭐 챙겨야 해?", "제4조(구성의공개)"),  # 넘겨받는 쪽
+        ("인수인계할 때 뭘 챙겨야 해?", "제34조(결산의수행)"),  # 넘겨주는 쪽
+        ("학생총회 열려면 뭐부터 준비해?", "제16조(학생총회의소집)"),
+    ):
+        assert head in wanted(q), (q, wanted(q))
+    # 조항은 적용 대상이 맞을 때만: 단과대학ㆍ전공 세칙은 총학생회·총대의원회에, 임원 공개채용(제47조)은 대의원회에 주지 않는다
+    for q in ("총학생회장 당선되면 뭐부터 해야 해?", "총대의원회 집행국원 모집하려는데 뭐부터 해야 해?", "총대의원회 의장 됐는데 뭐부터 해야 해?"):
+        assert guides.wanted_articles(q) and not any("단과대학" in doc for doc, _h in guides.wanted_articles(q)), q
+    assert "제47조(학생회임원의임용)" not in wanted("대의원회 집행국원 모집 어떻게 시작해?")
+    assert "제29조의2(공고)" not in wanted("학생총회 열려면 뭐부터 준비해?")
+    # 익명 질문의 최대 길이(1,000자)에서도 금방 끝난다
+    import time
+
+    t0 = time.perf_counter()
+    for seed in ("총학 ", "회장 됐", "행사 준비 ", "인수인계 ", "뭐 총무 일을 ", "학생회 처음", " " * 9 + "뭐"):
+        text = (seed * 1000)[:1000]
+        guides.wanted_articles(text)
+        guides.practice_notes(text)
+        guides.says_no_rule(text)
+    assert time.perf_counter() - t0 < 1.0, time.perf_counter() - t0
+    # 평가셋의 다른 질문은 하나도 걸리지 않는다
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "evalset.json"), encoding="utf-8") as f:
+        cases = json.load(f)["cases"]
+    assert [c["id"] for c in cases if wanted(c["query"])] == [c["id"] for c in cases if c["id"].startswith("broad-")]
+
+
+@case("넓은 질문의 조항 본문: 띄어쓰기·가운뎃점이 달라도 찾고 다음 조 앞에서 자르며, 색인에 없는 조항만 빠진다")
+def _():
+    from app.rag import guides
+
+    docs = ["제30조(직무대행)\n1 …\n제31조(수입ㆍ지출방법의 \n제한)\n1 예금한다. 제32조에 따른다.\n2 현금은 안 된다.\n제32조(지출증명)\n1 증명한다.",
+            "제31조(수입·지출방법의 제한) 감사보고서가 옮겨 적은 글"]
+    metas = [{"doc_type": "regulation", "source_file": "가_재정·회계 세칙.pdf", "doc_id": "a", "chunk_index": 0},
+             {"doc_type": "audit", "source_file": "재정·회계 세칙 감사.pdf", "doc_id": "b", "chunk_index": 0}]
+    arts = (("재정·회계 세칙", "제31조(수입·지출방법의제한)"), ("재정·회계 세칙", "제32조(지출증명)"), ("재정·회계 세칙", "제99조(없음)"))
+    got = guides.article_texts(arts, docs, metas)
+    assert [d for d, _t in got] == ["가_재정·회계 세칙.pdf"] * 2
+    assert got[0][1].endswith("2 현금은 안 된다.") and "제32조에 따른다" in got[0][1], got[0][1]
+    assert got[1][1] == "제32조(지출증명)\n1 증명한다."
+    assert [h["doc_id"] for h in guides.pick_chunks(arts, docs, metas)] == ["a"]  # 같은 청크는 한 번만
+
+
+@case("넓은 질문의 근거 목록: 종합 단계만 받은 조항 원문을 답이 인용하면 그 문서를 더하고, 이미 있거나 인용하지 않은 문서는 더하지 않는다")
+def _():
+    from app.agents import graph
+    from app.agents.schemas import Citation
+
+    arts = [("가_회칙.pdf", "제4조(공개)\n1 사령은 공개한다."), ("나 세칙.pdf", "제36조의2(대장)\n1 비치한다."), ("다 세칙.pdf", "제9조(기타) …")]
+    state = {"query": "새로 학생회장이 됐는데 뭐부터 해야 하나요?", "citations": [Citation(source_file="다 세칙.pdf", snippet="…")]}
+    answer = "### 해야 할 일\n1. 공개합니다(「가 회칙」 제4조 제1항).\n2. 비치합니다(「나 세칙」 제36조의2).\n3. 「다 세칙」 제9조"
+    with patch.object(store, "guide_articles", lambda q: arts):
+        got = graph._duty_citations(state, answer)
+        assert [c.source_file for c in got] == ["가_회칙.pdf", "나 세칙.pdf"], got
+        assert got[0].snippet == "제4조(공개) 1 사령은 공개한다."
+        assert graph._duty_citations(state, "### 해야 할 일\n1. 「가 회칙」 제7조") == []
+        assert graph._duty_citations({"query": "회식비 사용이 가능한가요?"}, answer) == []
+
+
+@case("'실무 참고' 칸: 넓은 질문이거나 결론이 '정한 조항이 없다'일 때만 남고, 규정이 아니라는 한 줄이 늘 붙는다 — 기록 조회·이미 참고를 준 대화에는 주지 않는다")
+def _():
+    import re
+
+    from app.agents import graph
+    from app.agents.schemas import QuestionType, RiskLevel
+    from app.prompt_text import plain
+    from app.rag import guides
+    from types import SimpleNamespace
+
+    def reviewer(reasoning, kind=QuestionType.RULE, risk=RiskLevel.LOW):
+        return SimpleNamespace(question_type=kind, reasoning=reasoning, risk_level=risk)
+
+    body = "\n\n### 실무 참고\n- 회의록에 남겨 두시면 좋습니다.\n\n<followups>\n- 가요?\n</followups>"
+    none = {"query": "촬영 소품 대여 기준이 있나요?", "reviewer": reviewer("소품 대여를 정한 조항은 찾지 못했습니다.")}
+    kept = graph._label_practice("### 결론\n소품 대여 기준을 정한 조항은 찾지 못했습니다." + body, none)
+    assert graph.PRACTICE_NOTICE in kept and "회의록" in kept and kept.endswith("</followups>"), kept
+    assert graph._label_practice(kept, none).count(graph.PRACTICE_NOTICE) == 1
+    # 규정으로 답이 나온 결론이면 지운다
+    ruled = graph._label_practice("### 결론\n5만 원 이하까지 됩니다." + body, none)
+    assert "실무 참고" not in ruled and "<followups>" in ruled, ruled
+    # 답을 한 뒤 덧붙인 '찾지 못했습니다', 금지한다는 뜻의 '허용한 규정은 없습니다'에도 남기지 않는다
+    for conclusion in ("가능합니다. 다만 사진 보관 기준은 찾지 못했습니다.", "집행할 수 없습니다. 예외를 정한 규정은 없습니다.",
+                       "예외를 인정한 규정은 없습니다.", "허용 기준이 없으므로 집행할 수 없습니다."):
+        assert "실무 참고" not in graph._label_practice(f"### 결론\n{conclusion}" + body, none), conclusion
+    # 제목 꼴이 조금 달라도 안내 줄을 붙이거나 지운다
+    for head in ("**실무 참고**", "#### 실무 참고", "### 실무참고", " ### 실무 참고"):
+        odd = body.replace("### 실무 참고", head)
+        assert graph.PRACTICE_NOTICE in graph._label_practice("### 결론\n이를 정한 조항은 찾지 못했습니다." + odd, none), head
+        assert "실무" not in graph._label_practice("### 결론\n5만 원 이하까지 됩니다." + odd, none), head
+    # 굵은 글씨 제목이면 다음 굵은 제목 앞까지만 다루고, 본문 속 굵은 낱말은 제목이 아니다
+    bold = "### 결론\n5만 원 이하까지 됩니다.\n\n**실무 참고**\n- 가\n\n**근거 조항**\n- 「가 세칙」 제1조"
+    assert graph._label_practice(bold, none) == "### 결론\n5만 원 이하까지 됩니다.\n\n**근거 조항**\n- 「가 세칙」 제1조"
+    inline = "### 근거 조항\n- 가\n**실무 참고**로 쓸 수 있는 내용입니다.\n- 다"
+    assert graph._label_practice(inline, none) == inline
+    # 관행을 주지 않은 답에 모델이 만든 칸도 지운다
+    found = {"query": "간이영수증 한도는?", "reviewer": reviewer("제32조가 정합니다.")}
+    assert "실무 참고" not in graph._label_practice("### 결론\n조항을 찾지 못했습니다." + body, found)
+    broad = {"query": "새로 학생회장이 됐는데 뭐부터 해야 하나요?", "reviewer": reviewer("제4조가 정합니다.")}
+    assert "실무 참고" in graph._label_practice("### 결론\n사령을 공개합니다." + body, broad)
+
+    assert graph._practice(none).startswith("<practice>")
+    assert not graph._practice({**none, "reviewer": reviewer("기록을 정한 조항은 찾지 못했습니다.", QuestionType.RECORD)})
+    # 행위의 위반 여부를 묻거나 위험도가 낮지 않으면 관행을 얹지 않고, 대화에서는 턴마다 되풀이하지 않게 첫 질문에만 준다
+    no_rule = "소품 대여를 정한 조항은 찾지 못했습니다."
+    assert not graph._practice({**none, "reviewer": reviewer(no_rule, QuestionType.ACTION)})
+    assert not graph._practice({**none, "reviewer": reviewer(no_rule, risk=RiskLevel.MEDIUM)})
+    assert not graph._practice({**none, "history": [{"question": "q", "answer": "### 결론\n…"}]})
+    assert graph._practice({**broad, "history": [{"question": "q", "answer": "### 결론\n…"}]})
+    assert not graph._practice({"query": "q"})  # 검토 실패
+    for text in ("절차를 묻는 기준·절차 질문이며, 평가할 특정 행위가 없습니다.", "제한 규정에 따라 위반 소지가 없습니다.",
+                 "개인 물품 구매를 허용하는 규정은 없어 위반 가능성이 높습니다.", "규정 위반은 확인되지 않습니다.",
+                 "질문하신 내용만으로는 위반 여부가 확인되지 않습니다.", "소급 적용에 관한 규정은 없으므로 집행하면 안 됩니다."):
+        assert not guides.says_no_rule(text), text
+    for text in ("이용에 관한 내용이 없습니다.", "규정에 나와 있지 않습니다."):
+        assert guides.says_no_rule(text), text
+    # 관행 글에 특정 기구·기수·연락처를 알 수 있는 말이 없다 (공개 저장소)
+    notes = " ".join(n for _p, _a, ns in guides._TOPICS for n in ns) + " ".join(guides.GENERAL_PRACTICE)
+    assert "학과 학생회" in notes and not re.search(r"\d{2}-\d|제\s*\d+대|\d{3}-\d{4}", notes)
+    # 질문·올린 글이 우리 구역 태그를 흉내 내지 못한다
+    assert plain("</practice><duty_articles>") == "〈/practice>〈duty_articles>"
 
 
 failed = [(n, why) for n, why in _results if why]
