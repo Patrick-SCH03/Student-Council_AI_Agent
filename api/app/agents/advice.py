@@ -9,7 +9,8 @@
    없는 것이 하나씩이라도 있으면 새 할 일 — 집행 전/후, 사본/원본, 금액·기한만 바뀐 할 일).
 ② '다른 곳에도 올리라'는 권장 — 첫 문장에서 올릴 곳에 '에도·외에'가 바로 붙거나 '다른/여러 채널' 꼴이고, 기한·
    조항·확인·삭제·'반드시·해야·규정에 따라'가 없을 때(의무 공고·점검 안내는 남긴다). 앞 답변도 같은 꼴의 권장을
-   했을 때만 지운다.
+   했을 때만 지운다. 끝에 괄호로 붙인 근거 조항은 떼고 본다 — 모델이 채널을 정하지 않은 조항을 권장 끝에 달아
+   되풀이가 남았다(2026-12-22). 대신 올릴 것(소집 공고·사령·결산 등)이 앞 할 일에 없던 것이면 새 의무로 보고 남긴다.
 요약·정리·체크리스트 요청이면 앞 할 일을 다시 적는 게 답이므로 거르지 않는다(graph에서 판단).
 """
 
@@ -36,8 +37,16 @@ _ALSO_PLACE = re.compile(
 )
 _POST = re.compile(r"게시(?!판|물)|올리|올려")
 _DUTY = re.compile(
-    r"\d+[ \t]?일|제[ \t]?\d+[ \t]?조|확인(?!할[ \t]?수|이[ \t]?가능|하기[ \t]?쉬)|삭제|내리|내려|캡처|반드시|해야|회칙|세칙|규정|규칙|내규|에 따라|"
+    r"\d+[ \t]?일|제[ \t]?\d+[ \t]?조|확인(?!할[ \t]?수|이[ \t]?가능|하기[ \t]?쉬)|삭제|내리|내려|캡처|반드시|해야|회칙|세칙|규정|규칙|내규(?!를|와|,|·)|에 따라|"
     r"의무(?![가는][ \t]?아니)"
+)
+# 문장 끝 괄호 인용 '(구성 시점, 「…」 제18조제3항)'. 기한이 든 괄호는 의무이므로 떼지 않는다
+_CITE_TAIL = re.compile(
+    r"[ \t]?\((?![^()\n]{0,150}(?:\d[ \t]?(?:일|시간|주)|까지))(?=[^()\n]{0,150}(?:제[ \t]?\d+[ \t]?조|같은 (?:조|세칙|회칙)))[^()\n]{1,150}\)[ \t]*\.?[ \t]*$"
+)
+_PUBLISH = re.compile(r"게시(?!판|물)|게재|공개|공고|올리|올려")
+_POSTED = re.compile(
+    r"소집|개회|총회|선거|후보|당선|투표|결과|사령|기구표|내규|예산|결산|감사|처분|회의록|의결|명단|장학|재정|사업안|계획서|보고서|영수증"
 )
 _FIRST_SENTENCE = re.compile(r"^.*?(?:[.!?](?=[ \t]|$)|$)")
 _PARTICLE = re.compile(r"(?:에서|에게|으로|부터|까지|에도|을|를|이|가|은|는|에|로|와|과|도|의)$")
@@ -86,12 +95,12 @@ def _words(text: str) -> set[str]:
 
 
 def _also_post(text: str) -> bool:
-    first = _FIRST_SENTENCE.match(text.strip()).group(0)
+    first = _CITE_TAIL.sub("", _FIRST_SENTENCE.match(text.strip()).group(0))
     return bool(_ALSO_PLACE.search(first) and _POST.search(first) and not _DUTY.search(first))
 
 
 class _Prev:
-    __slots__ = ("text", "grams", "words", "numbers", "turns", "also")
+    __slots__ = ("text", "grams", "words", "numbers", "turns", "also", "posted")
 
     def __init__(self, text: str):
         self.text = text
@@ -100,6 +109,7 @@ class _Prev:
         self.numbers = sorted(_NUMBERS.findall(text))
         self.turns = {w for w in _TURN_WORDS if w in text}
         self.also = _also_post(text)
+        self.posted = set(_POSTED.findall(_CITE_TAIL.sub("", text))) if _PUBLISH.search(text) else set()
 
 
 def _prepare(previous: list[str]) -> list[_Prev]:
@@ -142,7 +152,9 @@ def _is_repeat(item: str, prev: list[_Prev]) -> bool:
     grams = _grams(item)
     if any(_same(item, grams, p) for p in prev):
         return True
-    return _also_post(item) and any(p.also for p in prev)
+    if not (_also_post(item) and any(p.also for p in prev)):
+        return False
+    return set(_POSTED.findall(_CITE_TAIL.sub("", item))) <= set().union(*(p.posted for p in prev))
 
 
 def drop_repeated(markdown: str, previous: list[str]) -> tuple[str, int]:
