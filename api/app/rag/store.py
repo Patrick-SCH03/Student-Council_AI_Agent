@@ -9,6 +9,7 @@ import math
 import re
 import threading
 import time
+from collections import Counter
 
 import chromadb
 
@@ -439,6 +440,93 @@ def named_audit_docs(query: str, source_files) -> set[str]:
     return {s for s, u in units.items() if u in said} if said else docs
 
 
+# '제42대 총학생회'·'44대, 45대 총학'·'40대 문과대 대의원회'처럼 몇 대인지로 가리킨 기구. 앞말 없는 '제19대 학생회'는
+# 어느 기구인지 몰라 보지 않는다(다른 과의 19대 보고서로 좁아졌다 — 리뷰 12-22)
+_TERM_RE = re.compile(
+    # 공백은 한 칸으로 줄인 글만 받는다(asked_terms) — '\s*…\s*'가 겹치면 74자에 54초가 걸렸다(재검토 12-22)
+    r"(?<!\d)((?:\d{1,2}(?: ?대)? ?(?:[,·~∼및]|와|과|랑|하고|부터) ?(?:제 ?)?){0,5})(\d{1,2}) ?대 ?"
+    r"(총학생회|총학(?!생)|총대의원회|총대(?![의학])|동아리연합회|동연(?![가-힣]{2})|중앙선거관리위원회|중선관위|"
+    r"([가-힣]{2,12}?) ?(학생회|대의원회))(?!칙)"
+)
+_CENTRAL_UNITS = {"총학": "총학생회", "총대": "총대의원회", "동연": "동아리연합회", "중선관위": "중앙선거관리위원회"}
+# 그 기구가 받은 처분·감사 결과를 묻는 말. 사례를 찾으려고 붙이는 말(AUDIT_SUFFIX)은 빼고 본다
+_TERM_ASK = re.compile(r"처분|징계|해임|견책|집행\s*정지|감사\s*(?:결과|기록|내역|이력|보고|에서|받|지적)|지적\s*(?:받|사항)")
+# '저는 45대 총학생회 국장인데 …'처럼 자기소개로만 쓴 것
+_TERM_INTRO = re.compile(
+    r"(?:(?!처분|징계|감사).){0,14}?(?:인데|이고|입니다|이에요|예요|이라서|라서|이라|으로서|로서)|에서 (?:(?!처분|징계|감사).){0,14}?(?:는데|은데|지만)"
+)
+# 이름만 쓰고 덧붙이는 말 — '45대 총학 회식비'처럼 다른 주제가 붙으면 기록을 묻는 것이 아니다
+_TERM_FILLER = re.compile(r"알려|정리|요약|기록|내역|결과|보여|궁금|주세요|에 대해|[줘해요좀의은는을를이가제\s?!.,·]")
+AUDIT_SUFFIX = " 감사 처분 사례"  # 감사 사례 검색어 뒤에 붙이는 말 (graph._search)
+
+
+def asked_terms(query: str) -> set[tuple[int, str]]:
+    """질문이 몇 대인지로 가리켜 기록을 묻는 기구들 {(42, '총학생회')}. 자기소개나 다른 것을 묻는 질문이면 빈 집합."""
+    query = re.sub(r"\s+", " ", query.removesuffix(AUDIT_SUFFIX))
+    found: set[tuple[int, str]] = set()
+    rest, asked = query, False
+    for m in _TERM_RE.finditer(query):
+        if _TERM_INTRO.match(query, m.end()):
+            return set()
+        unit = _COLLEGE_ALIASES.get(m.group(4), m.group(4)) + m.group(5) if m.group(4) else _CENTRAL_UNITS.get(m.group(3), m.group(3))
+        numbers = [int(n) for n in re.findall(r"\d+", m.group(1))] + [int(m.group(2))]
+        if re.search(r"[~∼]|부터", m.group(1)) and 0 < numbers[-1] - numbers[0] <= 6:
+            numbers = list(range(numbers[0], numbers[-1] + 1))
+        found |= {(n, unit) for n in numbers}
+        rest = rest.replace(m.group(0), "")
+        # 같은 문장에서 그 이름 가까이에 처분·감사 결과를 묻는 말이 있어야 한다
+        near = re.split(r"[.?!]", query[:m.start()])[-1][-12:] + "|" + re.split(r"[.?!]", query[m.end():])[0][:24]
+        asked = asked or bool(_TERM_ASK.search(near))
+    # 이름만 쓴 질문('제45대 총학생회', '45대 총학 알려줘')도 기록을 묻는 것으로 본다
+    return found if asked or (found and not _TERM_FILLER.sub("", rest)) else set()
+
+
+def _term_hits(terms: set[tuple[int, str]], fused: dict[tuple, dict], rows: list[tuple[str, dict]]) -> list[dict]:
+    """그 대수의 기록을 보고서마다 돌아가며 한 조각씩. 그 대수가 적힌 보고서가 없으면 빈 목록.
+
+    몇 대인지는 본문에만, 그것도 일부 보고서에만 적혀 있다. 단과대학·학과는 보고서끼리 대수가 어긋난 것이 있어 그 대수가 적힌
+    보고서만 본다. 중앙 기구의 임기는 해마다 한 대씩 넘어가므로(총학 42대=2023 … 45대=2026),
+    그 대수가 가장 많이 적힌 해의 그 기구 보고서를 모두 본다. 다른 해 보고서는 뺀다 — '총학생회'라고만 적힌 25-2 처분을
+    제45대 것으로 붙인 답이 나왔다. 반대로 대수가 적힌 보고서만 보면 44대에서 그 처분이 빠진다(리뷰 12-22).
+    """
+    index = _get_bm25()
+    flat = index.get("flat")
+    if flat is None:  # 한 번만 만든다 (색인이 바뀌면 새 dict)
+        flat = index["flat"] = [re.sub(r"\s+", "", d) if m.get("doc_type") == "audit" else "" for d, m in zip(index["docs"], index["metas"])]
+    notes: dict[str, str] = {}  # 대수가 안 적힌 보고서 → 모델에게 보일 안내
+    grade: dict[tuple, int] = {}  # 조각 → 2 대수가 적힘 · 1 기구 이름이 적힘 · 0 같은 보고서의 다른 조각
+    for number, unit in terms:
+        named = re.compile(rf"제?(?<!\d){number}대{re.escape(unit)}(?!칙)")
+        held = [bool(named.search(t)) for t in flat]
+        years = Counter(m["source_file"][:2] for m, hit in zip(index["metas"], held) if hit)
+        if not years:
+            continue
+        year = years.most_common(1)[0][0]
+        in_name = re.compile(re.escape(unit) + r"(?![장칙])")
+        wrote = {m["source_file"] for m, hit in zip(index["metas"], held) if hit}
+        mine = wrote if unit not in _CENTRAL_UNITS.values() else {
+            m["source_file"] for m, t in zip(index["metas"], flat)
+            if t and m["source_file"][:2] == year
+            and (m["source_file"] in wrote or re.split(r"[_ ]", m["source_file"][5:], maxsplit=1)[0] in ("중앙", unit))
+        }
+        for s in mine - wrote:
+            notes[s] = f"제{number}대 {unit}와 같은 해({year}년)의 보고서 — 본문에는 대수 없이 '{unit}'로만 적혀 있음"
+        for m, t, hit in zip(index["metas"], flat, held):
+            if t and m["source_file"] in mine:
+                key = (m.get("doc_id"), m.get("chunk_index"))
+                grade[key] = max(grade.get(key, 0), 2 if hit else 1 if in_name.search(t) else 0)
+    by_source: dict[str, list[dict]] = {}
+    order = {(m.get("doc_id"), m.get("chunk_index")): i for i, (_text, m) in enumerate(rows)}
+    for text, m in zip(index["docs"], index["metas"]):
+        key = (m.get("doc_id"), m.get("chunk_index"))
+        if key in grade and (key in order or key in fused or grade[key]):
+            score = grade[key] * 10 + fused.get(key, {}).get("score", 0.0) + 1 / (_RRF_K + order.get(key, 999))
+            by_source.setdefault(m["source_file"], []).append(
+                {"text": text, "meta": m, "score": score, "note": notes.get(m["source_file"], "") if grade[key] == 1 else ""})
+    groups = sorted((sorted(g, key=lambda e: -e["score"]) for g in by_source.values()), key=lambda g: -g[0]["score"])
+    return [g[i] for i in range(max(map(len, groups), default=0)) for g in groups if i < len(g)]
+
+
 def _keyword_search(
     query: str, k: int, doc_type: str | None, sources: set[str] | None = None
 ) -> list[tuple[str, dict]]:
@@ -564,9 +652,13 @@ def search(
     for rank, (text, m) in enumerate(keyword_hits):
         _add((m.get("doc_id"), m.get("chunk_index")), text, m, rank)
 
+    of_term: list[dict] = []
+    terms: set[tuple[int, str]] = set()
     # 질문이 학기·기구로 가리킨 감사 문서는 그 문서 안에서 키워드 순위를 한 줄 더 매겨 RRF에 더한다
     if doc_type == "audit":
         named = named_audit_docs(query, _get_bm25().get("sources", ()))
+        if not named and (terms := asked_terms(query)):
+            of_term = _term_hits(terms, fused, _keyword_search(query, 200, doc_type))
         if named:
             # 중앙 보고서에 함께 실린 단과대학이면 그 이름이 든 조각이 먼저다(질문의 '감사·처분·학생회'는 모든 조각에 있다)
             college = _COLLEGE_RE.search(_full_college_names(query))
@@ -582,7 +674,14 @@ def search(
                     _add((m.get("doc_id"), m.get("chunk_index")), text, m, rank)
 
     ranked = sorted(fused.values(), key=lambda e: e["score"], reverse=True)
-    ordered = _diversify(ranked, k, max_per_source)
+    # 몇 대인지로 물은 기록은 이미 보고서마다 돌아가며 섞여 있다
+    ordered = of_term[:k]
+    # 적힌 조각이 한둘뿐인 단과대학·학과는 나머지를 평소 결과로 채운다. 중앙 기구는 다른 해 처분이 섞이므로 채우지 않는다
+    if len(ordered) < k and not (ordered and any(unit in _CENTRAL_UNITS.values() for _n, unit in terms)):
+        have = {(e["meta"].get("doc_id"), e["meta"].get("chunk_index")) for e in ordered}
+        ordered += _diversify(
+            [e for e in ranked if (e["meta"].get("doc_id"), e["meta"].get("chunk_index")) not in have], k - len(ordered), max_per_source
+        )
 
     hits = []
     for entry in ordered:
@@ -594,14 +693,16 @@ def search(
                 "doc_id": meta.get("doc_id", ""),
                 "chunk_index": meta.get("chunk_index", -1),
                 "doc_type": meta.get("doc_type", ""),
+                **({"note": entry["note"]} if entry.get("note") else {}),
             }
         )
     return hits
 
 
 def guide_hits(query: str) -> list[dict]:
-    """'새로 회장이 됐는데 뭘 해야 해?' 같은 넓은 질문에 함께 보여 줄 조항 청크 (아니면 빈 목록, 임베딩 호출 없음)."""
-    articles = guides.wanted_articles(query)
+    """넓은 질문('새로 회장이 됐는데 뭘 해야 해?')이나 검색이 자주 빗나가는 질문에 함께 보여 줄 조항 청크
+    (아니면 빈 목록, 임베딩 호출 없음)."""
+    articles = guides.wanted_articles(query) or guides.pinned_articles(query)
     if not articles:
         return []
     index = _get_bm25()

@@ -91,6 +91,10 @@ def _check(case: dict, result: dict) -> list[str]:
         if not any(alt in answer for alt in kw.split("|")):
             failures.append(f"키워드 '{kw}' 누락")
 
+    for word in case.get("forbid_keywords", []):
+        if word in answer:
+            failures.append(f"답에 '{word}'")
+
     if result.get("route") == "regulation":
         failures.extend(f"문체: {issue}" for issue in _style_issues(answer))
 
@@ -200,7 +204,7 @@ def _run_retrieval(cases: list[dict]) -> int:
         # 실제 파이프라인과 같은 조합으로 검색한다 — 규정은 규정 검토로, 감사 기록은 감사 분석으로 따로 들어간다
         regs = [h["source_file"] for h in store.search(query, K_REGULATION, "regulation")]
         audits = [h["source_file"] for h in store.expand_neighbors(
-            store.search(f"{query} 감사 처분 사례", K_AUDIT, "audit"), 1, NEIGHBOR_TOP_N
+            store.search(query + store.AUDIT_SUFFIX, K_AUDIT, "audit"), 1, NEIGHBOR_TOP_N
         )]
         # 적중률은 후보를 넉넉히 보면 쉽게 100%가 되어 변화를 감지하지 못한다. 기대 문서가 몇 번째로 나오는지를 본다.
         # 순위는 그 문서가 들어가는 목록 안에서 센다 — 규정 6개 뒤에 이어 세면 감사 문서는 늘 7위 아래로 보였다(12-05).
@@ -260,7 +264,7 @@ def _run_multihop() -> int:
 
     def retrieve(query: str, use_graph: bool) -> list[dict]:
         hits = store.search(query, K_REGULATION, "regulation") + store.expand_neighbors(
-            store.search(f"{query} 감사 처분 사례", K_AUDIT, "audit"), 1, NEIGHBOR_TOP_N
+            store.search(query + store.AUDIT_SUFFIX, K_AUDIT, "audit"), 1, NEIGHBOR_TOP_N
         )
         if use_graph:
             hits = citation_graph.expand(hits)
@@ -377,9 +381,6 @@ def _check_turn(turn: dict, result: dict) -> list[str]:
     if "expect_precedents" in turn and result.get("_precedents") != turn["expect_precedents"]:
         failures.append(f"판례 확장 {result.get('_precedents')} (기대 {turn['expect_precedents']})")
     answer = result.get("final_markdown", "") or ""
-    for word in turn.get("forbid_keywords", []):
-        if word in answer:
-            failures.append(f"답에 '{word}'")
     # 형식을 바꿔 달라는 요청: 결론 섹션이 그 형식인지
     conclusion = answer.split("### 결론", 1)[-1].split("\n### ", 1)[0]
     lines = [ln for ln in conclusion.splitlines() if ln.strip()]

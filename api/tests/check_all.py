@@ -5845,6 +5845,64 @@ def _():
                  "예산 24-1,000원", "24-1차 회의", "회의록 24-2쪽"):
         assert store.named_audit_docs(none, names) == set(), none
 
+    import time
+
+    # 몇 대인지로 가리켜 기록을 묻는 질문
+    both = {(44, "총학생회"), (45, "총학생회")}
+    for q, want in (("제42대 총학생회", {(42, "총학생회")}), ("42대 총학은 어떤 처분을 받았어?", {(42, "총학생회")}),
+                    ("제44대와 제45대 총학생회 감사 처분 비교해줘", both), ("44·45대 총학생회 처분", both), ("제44대, 45대 총학 감사 결과", both),
+                    ("43대부터 45대 총학생회 처분", both | {(43, "총학생회")}), ("43~45대 총학생회 처분", both | {(43, "총학생회")}),
+                    ("제40대 문과대 대의원회 처분", {(40, "문과대학대의원회")}), ("제40대 문과대학 대의원회 처분", {(40, "문과대학대의원회")}),
+                    ("45대 총학생회 소속 임원이 받은 처분", {(45, "총학생회")}), ("제45대 총학생회가 받은 처분인데 맞나요?", {(45, "총학생회")})):
+        assert store.asked_terms(q) == want == store.asked_terms(q + store.AUDIT_SUFFIX), (q, store.asked_terms(q))
+    for q in ("제42대 총학생회칙", "20대 학생이 받은 처분", "버스 3대 대절", "2대 1로 의결", "총학생회 감사 처분", "142대 총학생회 처분",
+              "제19대 학생회 처분", "제10대 대의원회 예산집행정지", "저는 제45대 총학생회 문화국장인데 회식비를 학생회비로 써도 되나요?",
+              "제46대 총대의원회 의장인데 감사 자료를 안 낸 기구는 어떤 처분을 받았나요?", "제45대 총학생회로서 처분에 이의를 내려면?",
+              "제45대 총학생회가 축제 사업안을 총회에 내려면 언제까지 내야 하나요?", "45대 총학 회식비", "제45대 총학생회장 선거",
+              "제45대 총학생회에서 일하고 있는데 회식비 관련 처분 사례 알려줘",
+              "제45대 총학생회에서 간이영수증으로 처리해도 되나요? 처분 사례가 있나요?"):
+        assert store.asked_terms(q) == set() == store.asked_terms(q + store.AUDIT_SUFFIX), (q, store.asked_terms(q))
+
+    assert store.asked_terms("제  45  대   총학생회 처분") == {(45, "총학생회")} == store.asked_terms("45대 총학생회 기록 좀 알려줘요")
+    start = time.perf_counter()  # 공백을 겹쳐 넣은 74자에 54초가 걸렸다 — re는 서버 전체를 멈춘다
+    for q in (*(("1" + " " * n + "," + " " * n) * 5 + "9대 가" for n in (6, 40, 90)), "1 , " * 250, "44대와 " * 200, "44대 총학생회 " * 120,
+              "제 " * 500, "44대 총학생회에서 " + "가 " * 480, "1대" + " " * 990):
+        store.asked_terms(q)
+    assert time.perf_counter() - start < 0.3
+
+    from types import SimpleNamespace
+
+    # 그 대수의 해에 나온 그 기구 보고서를 모두, 다른 해 보고서는 빼고
+    r_all = [("24-1_중앙_정기감사_보고서.pdf", "총학생회 처분 경고 처분 처분"), ("25-1_중앙_정기감사_보고서.pdf", "제44대 총 학생회 정직 처분"),
+             ("25-1_중앙_정기감사_보고서.pdf", "제44대 총학생회 견책"), ("25-1_문과대학_정기감사_보고서.pdf", "총학생회 사업과 겹친 처분"),
+             ("25-2 총학생회_특별감사_보고서.pdf", "제44대 총학생회 해임건의"), ("25-2_중앙_정기감사_보고서.pdf", "명단"),
+             ("25-2_중앙_정기감사_보고서.pdf", "[피감사기구] 총학생회 예산집행정지 12일"), ("26-1_중앙_정기감사_보고서.pdf", "소속 제45대 총학생회 14일"),
+             ("26-1_중앙_정기감사_보고서.pdf", "총학생회 처분"), ("26-1_중앙_정기감사_보고서.pdf", "제42대 총학생회칙 처분")]
+    r_docs = [d for _s, d in r_all]
+    r_metas = [{"source_file": s, "doc_type": "audit", "doc_id": s, "chunk_index": i} for i, (s, _d) in enumerate(r_all)]
+    index = {"docs": r_docs, "metas": r_metas, "sources": {s for s, _d in r_all}}
+    with (patch.object(store, "_get_bm25", lambda: index),
+          patch.object(store, "_get_collection", lambda: SimpleNamespace(count=lambda: 1)),
+          patch.object(store, "_keyword_search", lambda q, k, t, sources=None: [
+              (d, m) for d, m in zip(r_docs, r_metas) if not sources or m["source_file"] in sources][:k])):
+        found = lambda q, k=5: [h["chunk_index"] for h in store.search(q, k, "audit", 3, None, True)]
+        got = found("제44대 총학생회 처분" + store.AUDIT_SUFFIX)
+        assert set(got[:3]) in ({1, 4, 6}, {2, 4, 6}) and set(got) == {1, 2, 4, 5, 6}, got  # 세 보고서가 먼저 하나씩, 이름이 든 조각부터
+        notes = {h["chunk_index"]: h.get("note", "") for h in store.search("제44대 총학생회 처분", 5, "audit", 3, None, True)}
+        assert "같은 해(25년)" in notes[6] and not any(v for i, v in notes.items() if i != 6), notes
+        from app.agents import graph
+
+        shown = graph._format_hits([{"source_file": "가", "text": "본문", "note": "안내"}, {"source_file": "나", "text": "글"}])
+        assert "<content>\n[안내]\n본문" in shown and "<content>\n글" in shown, shown
+        assert found("제45대 총학생회") == [7, 8, 9] and len(found("제44대 총학생회 처분", 2)) == 2
+        assert {1, 7} <= set(found("44대와 45대 총학생회 처분 비교", 6)) and 0 not in found("44대와 45대 총학생회 처분 비교", 6)
+        r_docs[3] = "제3대 문과대학 대의원회 경고"
+        index.pop("flat")
+        got = found("제3대 문과대 대의원회 처분")
+        assert got[0] == 3 and len(got) == 5, "적힌 조각이 하나뿐이면 나머지는 평소 결과로 채운다"
+        assert 0 in found("총학생회 처분") and 0 in found("제99대 총학생회 처분"), "대수가 없거나 기록이 없는 대수는 평소처럼"
+        assert 0 in found("저는 제45대 총학생회 국장인데 회식비 처분 사례 알려줘"), "자기소개는 좁히지 않는다"
+
     # 가린 문서 안에서만 매기는 키워드 순위 (가짜 색인 — 실제 문서 없음)
     docs = ["처분 경고 사례", "처분 경고 사례 주의"]
     metas = [{"source_file": "24-1_중앙_정기감사_보고서.pdf", "doc_type": "audit", "doc_id": "a", "chunk_index": 0},
@@ -6175,6 +6233,30 @@ def _():
     assert got[0][1].endswith("2 현금은 안 된다.") and "제32조에 따른다" in got[0][1], got[0][1]
     assert got[1][1] == "제32조(지출증명)\n1 증명한다."
     assert [h["doc_id"] for h in guides.pick_chunks(arts, docs, metas)] == ["a"]  # 같은 청크는 한 번만
+
+
+@case("예산 변경 질문: 추가경정예산·전용 금지 조항을 검색 앞에 놓고, 기금·수정안·전용 계좌 질문은 건드리지 않는다")
+def _():
+    import time
+
+    from app.rag import guides
+
+    heads = lambda q: [h for _d, h in guides.pinned_articles(q)]
+    for q in ("예산 변경 시 필요한 승인 절차는 무엇인가요?", "예산 항목 간 전용이 가능한가요?", "이미 통과된 예산을 바꾸고 싶은데 어떻게 해?",
+              "추가경정예산은 어떤 경우에 편성하나요?", "추경은 언제 해?", "기금 말고 일반 예산 변경 절차", "예산을 증액하려면?",
+              "항목 간 전용이 가능한가요?", "통과된 예산안을 수정하고 싶어요", "예산 변경하면 결산 때 문제가 되나요?",
+              "예산안 통과 후 변경할 수 있나요?", "사업 예산 중 장소 대관료를 식비로 바꿔도 되나요?"):
+        assert heads(q)[0] == "제22조(추가경정예산)" and "제24조(예산의이용·전용금지)" in heads(q), q
+        assert not guides.wanted_articles(q) and not guides.practice_notes(q), q  # 관행·조항 원문 칸은 붙이지 않는다
+    for q in ("기금운용계획을 변경하려면?", "예산안 수정안은 언제까지 내야 해?", "예산은 전용 계좌로 받아야 하나요?", "예산안은 언제 제출해?",
+              "사업 일정을 변경하려면?", "회장 변경 절차", "예산안 수정 동의는 어떻게 하나요?", "예산안 의결 전에 금액을 수정할 수 있나요?",
+              "예산이 확정되기 전에 변경해도 되나요?", "예산 집행 담당자를 변경하려면?", "예산안 심의 일정을 변경할 수 있나요?",
+              "준예산을 변경할 수 있나요?", "예산안을 수정해서 다시 제출해도 되나요?"):
+        assert not heads(q), (q, heads(q))
+    start = time.perf_counter()
+    for q in ("예산" * 500, "예산 " + "가" * 990, "추가 " * 330):
+        guides.pinned_articles(q)
+    assert time.perf_counter() - start < 0.2
 
 
 @case("넓은 질문의 근거 목록: 종합 단계만 받은 조항 원문을 답이 인용하면 그 문서를 더하고, 이미 있거나 인용하지 않은 문서는 더하지 않는다")

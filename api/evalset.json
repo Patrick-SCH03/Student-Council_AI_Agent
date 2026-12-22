@@ -14,7 +14,8 @@
       "query": "예산 변경 시 필요한 승인 절차는 무엇인가요?",
       "expect_route": "regulation",
       "expect_sources": ["재정·회계 세칙"],
-      "expect_keywords": ["추가경정", "대의원회"],
+      "expect_keywords": ["추가경정", "대의원회", "제15조|제22조", "전용|제24조"],
+      "forbid_keywords": ["기금운용계획변경안", "주요항목"],
       "expect_risk": ["낮음"]
     },
     {
@@ -572,6 +573,39 @@
       "expect_route": "regulation",
       "expect_sources": ["감사에 관한 세칙"],
       "expect_keywords": ["14일", "실무 참고"],
+      "expect_risk": ["낮음"]
+    },
+    {
+      "id": "assembly-refusal",
+      "query": "학생총회 소집을 요구했는데 총학생회장이 응하지 않으면 어떻게 되나요?",
+      "expect_route": "regulation",
+      "expect_sources": ["중앙학생회칙"],
+      "expect_keywords": ["10일", "의사진행위원", "박탈"],
+      "expect_risk": ["낮음"]
+    },
+    {
+      "id": "term-council-42",
+      "query": "제42대 총학생회는 감사에서 어떤 처분을 받았나요?",
+      "expect_route": "regulation",
+      "expect_sources": ["23-1_중앙"],
+      "expect_keywords": ["23-1|2023", "처분 없음|처분이 없|처분을 받지 않"],
+      "expect_risk": ["낮음"]
+    },
+    {
+      "id": "term-council-45",
+      "query": "제45대 총학생회",
+      "expect_route": "regulation",
+      "expect_sources": ["26-1_중앙"],
+      "expect_keywords": ["26-1|2026", "14일"],
+      "forbid_keywords": ["12일"],
+      "expect_risk": ["낮음"]
+    },
+    {
+      "id": "term-council-44",
+      "query": "제44대 총학생회가 받은 감사 처분 알려줘",
+      "expect_route": "regulation",
+      "expect_sources": ["25-2 총학생회_특별감사"],
+      "expect_keywords": ["해임건의|해임 건의", "21일", "12일", "정직"],
       "expect_risk": ["낮음"]
     }
   ]

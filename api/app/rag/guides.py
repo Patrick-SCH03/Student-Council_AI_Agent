@@ -239,6 +239,30 @@ def wanted_articles(query: str) -> tuple[tuple[str, str], ...]:
     return tuple(dict.fromkeys(picked))[:MAX_PINS]
 
 
+# 한 가지를 묻는 질문인데 검색이 다른 제도의 조항을 올리는 것. 첫 화면 예시 질문 '예산 변경 시 필요한 승인 절차'에
+# 기금운용계획 변경(제45조)으로 답했다(2026-12-22) — 일반 예산의 변경은 추가경정예산이고 목 사이 전용은 금지다.
+# 관행·조항 원문 칸은 붙이지 않고 검색 결과 앞에만 놓는다.
+_CHANGE = r"(?:변경|바꾸|바꿔|바꿀|수정|증액|감액|전용(?!\s*(?:계좌|통장)))"
+_PINNED = (
+    (
+        # 이미 확정된 예산만 — 의결 전 '예산안'을 고치는 것은 수정안 절차고, '예산 담당자 변경'은 예산 변경이 아니다
+        re.compile(
+            rf"(?<!준)예산(?!안)(?:(?!담당|일정|날짜|장소(?!\s?대관)|업체|물품|명의|불확정|준예산).){{0,16}}{_CHANGE}"
+            rf"|(?:통과|인준|확정|승인)[가-힣]{{0,3}}\s*예산안.{{0,12}}{_CHANGE}"
+            rf"|예산안[이을]?\s?(?:통과|인준|확정|의결)[가-힣]{{0,3}}\s?(?:후|뒤|이후).{{0,12}}{_CHANGE}"
+            r"|(?:항목|(?<![가-힣])목)\s*(?:간|사이)\S{0,2}\s*(?:이용|전용)|추경|추가\s*경정"
+        ),
+        re.compile(r"기금(?!\s*(?:말고|외|이?\s*아닌|이?\s*아니))|수정안|(?:의결|통과|인준|확정|심의)(?:되기|하기|받기)?\s*전(?=[^가-힣]|$|에|까지|이|의|인)"),
+        ((_FINANCE, "제22조(추가경정예산)"), (_FINANCE, "제15조(예산단일성유지)"), (_FINANCE, "제24조(예산의이용·전용금지)")),
+    ),
+)
+
+
+def pinned_articles(query: str) -> tuple[tuple[str, str], ...]:
+    """검색 결과 앞에 놓을 조항 — 넓은 질문이 아니어도. 해당 없으면 빈 목록."""
+    return tuple(a for pat, skip, articles in _PINNED if pat.search(query) and not skip.search(query) for a in articles)
+
+
 def practice_notes(query: str) -> tuple[str, ...]:
     """규정에 없는 부분을 채울 관행·실무. 넓은 질문이 아니면 빈 목록."""
     return tuple(note for _, _a, notes in _topics(query) for note in notes)[:MAX_PRACTICE]

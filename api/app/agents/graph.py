@@ -179,7 +179,9 @@ def _format_hits(hits: list[dict]) -> str:
     if not hits:
         return "<documents>(검색된 문서가 없습니다. 문서가 색인되어 있는지 확인이 필요합니다.)</documents>"
     body = "\n".join(
-        f"<document index=\"{i}\">\n<source>{_plain(h['source_file'])}</source>\n<content>\n{_plain(hide_student_ids(mask_text(h['text'])))}\n</content>\n</document>"
+        f"<document index=\"{i}\">\n<source>{_plain(h['source_file'])}</source>\n<content>\n"
+        # 검색이 붙인 안내(store._term_hits): 이게 없으면 대수가 안 적힌 처분을 말없이 빼고 답했다
+        f"{'[' + _plain(h['note']) + ']' + chr(10) if h.get('note') else ''}{_plain(hide_student_ids(mask_text(h['text'])))}\n</content>\n</document>"
         for i, h in enumerate(hits, 1)
     )
     return f"<documents>\n{body}\n</documents>"
@@ -458,7 +460,7 @@ async def _search(query: str) -> dict:
             asyncio.to_thread(store.search, query, 2, "audit", 3, vec, only_keywords),
             # 접미사는 키워드 검색 쪽에만 붙는다 — 벡터는 같은 질의 임베딩을 재사용해 질의당 임베딩 호출을 1회로 묶는다
             # (무료 등급 한도(Voyage 분당 3요청 등)에서는 호출을 2회로 두면 동시 질문 하나에도 한도를 넘는다)
-            asyncio.to_thread(store.search, f"{query} 감사 처분 사례", K_AUDIT, "audit", 3, vec, only_keywords),
+            asyncio.to_thread(store.search, query + store.AUDIT_SUFFIX, K_AUDIT, "audit", 3, vec, only_keywords),
         )
 
     try:
