@@ -12,9 +12,11 @@
 from __future__ import annotations
 
 import re
+from itertools import zip_longest
 
 _CHARTER, _COLLEGE, _COUNCIL = "중앙학생회칙", "단과대학ㆍ전공 학생자치에 관한 세칙", "총대의원회칙"
 _FINANCE, _AUDIT, _ARCHIVE = "재정·회계 세칙", "감사에 관한 세칙", "기록물도서관에 관한 세칙"
+_SANCTION = "감사처분에 관한 세칙"
 
 # 문서 이름(일부) · 조항 머리(공백 없이)
 _START = (
@@ -251,7 +253,7 @@ _PINNED = (
         # 강사 사례금처럼 사업자가 아닌 개인에게 주는 돈 — 규정에는 '사례금'이라는 말이 없어 검색이 봉사장학금 기준을 올리고,
         # 개인 현금 교부 요건(제32조 제3항 제7호)을 빠뜨렸다(2026-12-22). 예산 변경과 함께 물어도 잘리지 않게 맨 앞에 둔다
         re.compile(
-            r"사례금(?!액|지(?!급))|사례비|강[사연의][료비]|출연료|섭외비|공연[료비]|수고비|거마비|심사[료비]"
+            r"사례금(?!액|지(?!급))|사례비|강[사연의][료비]|출연료|섭외비|공연[료비]|수고비|거마비|심사[료비]|(?<![가-힣])상금(?!액)|(?<![가-힣])수당(?![시일선한])|(?:회의|활동|근로|참석)수당|알바비|인건비"
             r"|(?:강사|강연자|연사|공연자|심사위원|멘토)(?:님|분)?(?:들)?(?:에게|한테|께)[^?!]{0,20}?(?:돈|현금|이체|송금|입금|지급|사례|페이|\d\s?만)"
             r"|(?:개인|학우)(?:에게|한테)[^?!]{0,12}?현금"
         ),
@@ -287,12 +289,75 @@ _PINNED = (
         re.compile(r"기금(?!\s*(?:말고|외|이?\s*아닌|이?\s*아니))|수정안|(?:의결|통과|인준|확정|심의)(?:되기|하기|받기)?\s*전(?=[^가-힣]|$|에|까지|이|의|인)"),
         ((_FINANCE, "제22조(추가경정예산)"), (_FINANCE, "제15조(예산단일성유지)"), (_FINANCE, "제24조(예산의이용·전용금지)")),
     ),
+    (
+        # '정기감사 제출서류 목록'에 단과대학 세칙만 올라와 찾지 못했다고 답했다(2026-12-22)
+        # '답변 감사합니다'의 감사, 감사위원회에 내는 예산안, 소명·시정 결과의 기한(정한 조항이 없다)은 감사자료가 아니다
+        re.compile(
+            r"감사(?!합|드|해요|하[며고])(?:(?!예산안|사업안)[^.?!\n]){0,15}?제출\s?(?:서류|자료|목록|기한|마감|할|해야)"
+            r"|제출\s?(?:서류|자료)[^.?!\n]{0,12}?감사(?!합|드|해요|하[며고])|감사\s?자료(?=[^.?!\n]{0,12}(?:제출|내[는야나]|목록|뭐|무엇|기한|종류|준비))"
+        ),
+        re.compile(r"재심|이의\s?(?:신청|제기)|국정\s?감사|소명|시정|불복|후보|위원\s?(?:모집|선출|지원)|위원회\s?위원|보존|보관|열람|이관"),
+        ((_AUDIT, "제30조(감사자료의제출)"),),
+    ),
+    (
+        # 처분의 종류를 물었는데 종류를 정한 제4조 대신 제7조~제10조만 보고 '정직 건의'를 빠뜨렸다(2026-12-23).
+        # 행위를 가정한 질문('…하면 어떤 처분')은 별표의 기준이 필요하고, 숫자가 든 질문은 특정 대수·학기의 기록 조회다
+        # 선거의 처분(주의·경고 등)·징계·재산 처분은 다른 규정이라 '감사'를 밝힌 질문에만 놓는다
+        re.compile(
+            r"^(?=.*감사(?!합|드|해요|하[며고]))(?=.*(?:(?:어떤|무슨)\s?(?:감사\s?)?처분[이을들]{0,2}\s?(?:받을\s?수|있(?!었)|내려질|내릴)"
+            r"|처분\S?\s?(?:종류|유형)|처분[은는이에]{1,2}\s?(?:어떤|무슨)|받을\s?수\s?있는\s?처분))", re.S
+        ),
+        re.compile(
+            r"\d\s?대(?!의원)|\d{2}-\d|20\d\d|(?<![서측전방])면(?=[^가-힣]|$)|했|경우|(?<![가-힣])시(?=[^가-힣]|$)|누락|미제출|거부|방해|위반|불복"
+            r"|선거|선관위|후보|징계(?!\s?의뢰)|제명|잔여|남은|재산|자산|물품|비품|매각|폐기|가처분|행정\s?처분"
+        ),
+        ((_SANCTION, "제4조(감사처분의종류)"),),
+    ),
 )
+
+# 여러 가지를 한꺼번에 묻는 질문의 항목별 조항. 낱말이 많으면 검색 상위 6개를 한두 항목이 차지해, 조항이 있는데도 나머지는
+# '찾지 못했다'고 답했다(2026-12-22, 137~187자 질문 3건). 한 가지만 묻는 짧은 질문은 검색이 잘 찾으므로 놓지 않는다
+_COMPOUND_CHARS = 80
+_COMPOUND_FACETS = 3
+_FACETS = (
+    (re.compile(r"예산안?[^.?!\n]{0,20}?(?:언제|기한|일정|마감|며칠|제출)"), (_FINANCE, "제20조(예산안의제출)")),
+    (re.compile(r"(?:사업\s?계획|사업안|예산안?)[^.?!\n]{0,12}?(?:인준|의결|승인)"), (_COLLEGE, "제29조(예산안과사업안)")),
+    (re.compile(r"(?:예산|결산|재정)[^.?!\n]{0,12}?(?:공개|공표)"), (_FINANCE, "제8조(재정정보의공표)")),
+    (re.compile(r"인수\s?인계|(?:사무|업무)\s?인계"), (_COLLEGE, "제43조(사무인계)")),
+    (re.compile(r"증빙|영수증"), (_FINANCE, "제32조(지출증명)")),
+    (re.compile(r"현금(?!\s?영수증)|결제\s?수단|지출\s?방법"), (_FINANCE, "제31조(수입·지출방법의제한)")),
+    (re.compile(r"비품|물품"), (_FINANCE, "제36조의2(물품관리대장)")),
+    (re.compile(r"결산(?!\S{0,3}\s?(?:공개|공표|승인))"), (_FINANCE, "제35조(결산보고서의구성)")),
+)
+PIN_LIMIT, COMPOUND_PIN_LIMIT = 3, 5
 
 
 def pinned_articles(query: str) -> tuple[tuple[str, str], ...]:
     """검색 결과 앞에 놓을 조항 — 넓은 질문이 아니어도. 해당 없으면 빈 목록."""
-    return tuple(a for pat, skip, articles in _PINNED if pat.search(query) and not skip.search(query) for a in articles)
+    groups = [articles for pat, skip, articles in _PINNED if pat.search(query) and not skip.search(query)]
+    groups += [(a,) for a in _facet_articles(query)]
+    # 묶음마다 첫 조항부터 번갈아 담는다 — 앞 묶음의 둘째·셋째 조항이 다른 항목의 조항을 상한 밖으로 밀지 않게
+    return tuple(dict.fromkeys(a for row in zip_longest(*groups) for a in row if a))
+
+
+def _facet_articles(query: str) -> list[tuple[str, str]]:
+    # 선관위·감사 기구·동아리연합회의 질문에는 단과대학·전공 학생회의 조항을 놓지 않는다
+    other = bool(_OTHER_BODY.search(query)) or "선거" in query
+    found = [a for pat, a in _FACETS if pat.search(query) and _applies(a, query) and not (other and a[0] == _COLLEGE)]
+    # 항목이 하나뿐이면 길어도 한 가지를 묻는 질문이다
+    return found if len(found) >= (2 if len(query) >= _COMPOUND_CHARS else _COMPOUND_FACETS) else []
+
+
+def asked_articles(query: str) -> tuple[tuple[str, str], ...]:
+    """여러 항목을 묻는 질문의 조항 — 종합 단계에 원문을 준다. 아니면 빈 목록."""
+    return pinned_articles(query)[:MAX_PINS] if _facet_articles(query) else ()
+
+
+def pin_limit(query: str) -> int:
+    """검색 결과 앞에 놓을 청크 수의 상한. 여러 항목을 묻는 질문만 늘린다."""
+    if wanted_articles(query):
+        return PIN_LIMIT
+    return COMPOUND_PIN_LIMIT if _facet_articles(query) else PIN_LIMIT
 
 
 def practice_notes(query: str) -> tuple[str, ...]:

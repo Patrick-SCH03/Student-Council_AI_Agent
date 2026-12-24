@@ -23,7 +23,7 @@
       "query": "감사에서 어떤 처분을 받을 수 있나요?",
       "expect_route": "regulation",
       "expect_sources": ["감사처분에 관한 세칙"],
-      "expect_keywords": ["예산집행정지", "해임"],
+      "expect_keywords": ["예산집행정지", "해임", "정직", "강등", "시정", "징계 의뢰|징계의뢰"],
       "expect_risk": ["낮음"]
     },
     {
@@ -631,6 +631,22 @@
       "expect_sources": ["중앙학생회칙"],
       "expect_keywords": ["제21조", "5분의 1", "찾지 못|찾을 수 없|확인되지 않|확인하지 못|정하지 않|정의하지 않"],
       "forbid_keywords": ["용어가 나오지 않", "용어와 구분이 나오지 않", "회칙에 나오지 않", "회칙에 없는"],
+      "expect_risk": ["낮음"]
+    },
+    {
+      "id": "compound-audit-budget-handover",
+      "query": "단과대학 학생회 임원이 알아야 할 것을 한 번에 정리해 주세요. 정기감사 제출서류와 제출 기한, 예산안 제출 기한, 예산과 결산의 공개 주기, 결산보고서에 붙일 서류, 다음 임원에게 하는 인수인계 의무가 궁금합니다.",
+      "expect_route": "regulation",
+      "expect_sources": ["감사에 관한 세칙", "재정·회계 세칙", "단과대학ㆍ전공 학생자치에 관한 세칙"],
+      "expect_keywords": ["14일", "30일", "1회 이상|회계연도마다", "제43조", "거래내역"],
+      "expect_risk": ["낮음"]
+    },
+    {
+      "id": "audit-submission-docs",
+      "query": "우리 단과대학 학생회가 정기감사 때 내야 하는 제출서류 목록을 알려 주세요.",
+      "expect_route": "regulation",
+      "expect_sources": ["감사에 관한 세칙"],
+      "expect_keywords": ["회의록", "증빙", "결산보고서", "14일"],
       "expect_risk": ["낮음"]
     }
   ]

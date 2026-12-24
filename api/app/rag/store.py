@@ -710,8 +710,8 @@ def guide_hits(query: str) -> list[dict]:
 
 
 def guide_articles(query: str) -> list[tuple[str, str]]:
-    """넓은 '할 일' 질문의 조항 본문 (파일 이름, 글). 아니면 빈 목록."""
-    articles = guides.wanted_articles(query)
+    """넓은 '할 일' 질문이나 여러 항목을 묻는 질문의 조항 본문 (파일 이름, 글). 아니면 빈 목록."""
+    articles = guides.wanted_articles(query) or guides.asked_articles(query)
     if not articles:
         return []
     index = _get_bm25()

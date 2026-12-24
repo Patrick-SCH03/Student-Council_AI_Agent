@@ -6102,6 +6102,21 @@ def _():
     assert _extract_followups(body + "\n\n후속 질문은 다음과 같습니다:\n- 가요?\n- 나요?\n") == (body, ["가요?", "나요?"])
     # 블록 안의 굵게·가로줄은 예전처럼 항목이 아니다('-'로 시작하는 줄만)
     assert _extract_followups(body + "\n<followups>\n**참고**\n- 가요?\n</followups>") == (body, ["가요?"])
+    # 2026-12-23: 머리말 없이 물음 목록만 끝에 붙어도 떼어 낸다 — 블록이 따로 있으면 블록이 우선이다
+    bare = "\n\n- 어떤 경우에 정지되나요?\n- 절차를 알려주실 수 있나요?\n"
+    assert _extract_followups(body + bare) == (body, ["어떤 경우에 정지되나요?", "절차를 알려주실 수 있나요?"])
+    assert _extract_followups(body + bare + "<followups>\n- 라요?\n</followups>") == (body, ["라요?"])
+    for last in ("\n\n### 확인할 질문\n\n- 인준받았나요?\n- 영수증이 있나요?", "\n\n지출 전에 확인할 것:\n\n- 인준받았나요?\n- 영수증이 있나요?",
+                 "\n\n- 인준받았나요?", "\n\n- 인준받았나요?\n- 영수증을 모으시기 바랍니다.",
+                 # 점검 목록·체크박스·되묻기는 본문이다
+                 "\n\n- 인준받았나요?\n- 영수증이 있나요?", "\n\n**증빙**\n\n- 원본이 있나요?\n- 금액이 같은지 알려줄 수 있나요?",
+                 "\n\n집행 전에 다음을 스스로 확인하시기 바랍니다.\n\n- 인준받았나요?\n- 근거를 설명해 줄 수 있나요?",
+                 "\n\n- [ ] 잔액이 맞나요?\n- [ ] 차액을 설명해 줄 수 있나요?",
+                 "\n\n아래를 알려 주시면 정확히 답할 수 있습니다.\n\n- 소속 기구를 알려주실 수 있나요?\n- 현금 지출인가요?"):
+        assert _extract_followups(body + last) == (body + last, []), _extract_followups(body + last)
+    t0 = time.perf_counter()
+    _extract_followups("본문\n" + "\n- 가요?" * 8000 + "\n\n" + "- " + "가" * 20000)
+    assert time.perf_counter() - t0 < 1.0
     # 본문 가운데의 '후속 질문' 낱말·끝이 아닌 섹션은 그대로
     mid = "### 결론\n후속 질문이 있으면 다시 물어 주세요.\n\n### 근거 조항\n- …"
     assert _extract_followups(mid) == (mid, [])
@@ -6319,8 +6334,8 @@ def _():
         for q in questions:
             assert heads(q)[0] == head, (q, heads(q))
             assert not guides.practice_notes(q), q  # 관행 칸은 붙이지 않는다
-    # 예산 변경과 함께 물어도 앞의 3개(GUIDE_PINS) 안에 두 묶음의 핵심 조항이 다 든다
-    assert heads("예산 변경해서 강사료를 늘려도 되나요?")[:3] == [pay, "제31조(수입·지출방법의제한)", "제22조(추가경정예산)"]
+    # 예산 변경과 함께 물어도 앞의 3개(PIN_LIMIT) 안에 두 묶음의 핵심 조항이 다 든다
+    assert heads("예산 변경해서 강사료를 늘려도 되나요?")[:guides.PIN_LIMIT] == [pay, "제22조(추가경정예산)", "제31조(수입·지출방법의제한)"]
     for q in ("비슷한 처분 사례가 있나요?", "그런 사례 금액은 얼마였나요?", "비슷한 감사 사례금액이 얼마였나요?", "봉사장학금 사례금도 공개하나요?",
               "강사를 섭외하려면 인준이 필요한가요?", "심사위원은 어떻게 뽑나요?", "사례금지 규정이 있나요?", "강사님께 감사 인사를 드리려는데 양식이 있나요?",
               "멘토에게 수료증을 드리려면 어떻게 하나요?",
@@ -6341,6 +6356,58 @@ def _():
     assert time.perf_counter() - start < 0.3
 
 
+@case("여러 가지를 한꺼번에 묻는 질문은 항목마다 조항을 하나씩 앞에 놓고(최대 5개), 한 가지만 묻는 짧은 질문은 늘리지 않는다 — 감사 제출서류·처분 종류 조항도 놓는다")
+def _():
+    import time
+
+    from app.agents.prompts import SCOPE_RULE
+    from app.rag import guides
+
+    heads = lambda q: [h for _d, h in guides.pinned_articles(q)]
+    submit, kinds = "제30조(감사자료의제출)", "제4조(감사처분의종류)"
+    long = ("정기감사 제출서류의 이름과 제출 기한, 예산안 제출 일정, 예산과 결산의 공개 방법, 단과대학 학생회가 인수인계할 때 준비할 서류를 "
+            "모두 정리해 주시고 규정에서 확인되지 않는 것은 따로 구분해서 알려 주세요.")
+    got = heads(long)[:guides.pin_limit(long)]
+    assert guides.pin_limit(long) == 5 and set(got) == {submit, "제20조(예산안의제출)", "제8조(재정정보의공표)", "제43조(사무인계)"}, got
+    # 짧아도 세 항목이면 넓힌다
+    three = "영수증 증빙, 비품 관리, 인수인계 규정 알려줘"
+    assert len(heads(three)) == 3 and guides.pin_limit(three) == 5
+    # 중앙 기구의 질문에는 단과대학 세칙의 조항을 놓지 않는다
+    assert not any("단과대학" in d for d, _h in guides.pinned_articles("총학생회의 " + long.replace("단과대학 학생회가 ", "")))
+    for q in ("예산안은 언제 제출해?", "비품은 어떻게 관리하나요?", "영수증이 없으면 현금으로 써도 되나요?", "인수인계 규정이 있나요?"):
+        assert not heads(q) and guides.pin_limit(q) == 3, (q, heads(q))
+    for q in ("정기감사 제출서류 목록 알려줘", "감사 때 제출해야 하는 게 정해져 있나요?", "제출 자료는 감사 며칠 전까지 내나요?"):
+        assert heads(q)[0] == submit, (q, heads(q))
+    for q in ("감사에서 어떤 처분을 받을 수 있나요?", "감사 처분의 종류를 알려줘", "감사 처분에는 어떤 종류가 있나요?", "감사로 받을 수 있는 처분이 뭐예요?",
+              "1학기 정기감사에서 어떤 처분을 받을 수 있나요?", "서면 감사에서 어떤 처분이 있나요?"):
+        assert heads(q) == [kinds], (q, heads(q))
+    for q in ("영수증을 안 내면 어떤 처분을 받을 수 있나요?", "제44대 총학생회는 어떤 처분을 받았나요?", "작년에 어떤 처분이 있었나요?",
+              "비품은 어떤 처분을 할 수 있나요?", "재심의 자료는 감사위원회에 언제 제출하나요?", "10만원 이상금액은 어떻게 하나요?", "보상금 규정이 있나요?",
+              # 낱말 속의 '상금'·'수당'
+              "행사 예상금액이 100만원인데 괜찮나요?", "지원 대상금액이 얼마인가요?", "예비비를 비상금처럼 써도 되나요?", "서류 접수당일에 후보 등록이 마감되나요?",
+              "과반수당선 기준이 뭔가요?", "학생회비 환수당한 사례가 있나요?", "참가자 인원수당 5천원씩 써도 되나요?",
+              # 감사가 아닌 처분, 행위를 가정한 처분
+              "선관위가 내릴 수 있는 처분 종류가 뭔가요?", "선거 세칙 위반 시 어떤 처분이 있나요?", "회원 징계에는 어떤 처분이 있나요?", "남은 학생회비는 어떤 처분이 있나요?",
+              "감사를 거부한 경우 어떤 처분을 받을 수 있나요?", "감사 방해 시 어떤 처분이 내려질 수 있나요?",
+              # 감사자료가 아닌 제출
+              "답변 감사합니다 그럼 제출 서류는 뭔가요?", "감사 결과에 대한 소명자료 제출 기한이 언제인가요?", "감사위원 후보 제출 서류", "감사위원회에 예산안 제출해야 하나요?",
+              "지난 학기 감사자료를 열람할 수 있나요?",
+              # 길지만 한 가지만 묻는 질문, 낱말만 스치는 짧은 질문
+              "대의원회 의장입니다. 단과대학 학생회가 올린 결산을 대의원회가 검토하고 있는데, 설명이 부족하다고 느껴서 결산 승인을 거부하고 싶습니다. 거부할 수 있는 근거가 규정에 있는지 알고 싶습니다.",
+              "사업 승인 전에 물품을 현금으로 사도 되나요?", "결산 공개랑 영수증 보관 기간"):
+        assert not heads(q), (q, heads(q))
+    # 동아리연합회의 긴 질문에 단과대학 세칙은 놓지 않는다
+    club = "동아리연합회 회장인데 예산안 제출 기한과 사업안 인준 절차, 재정 공개 방법, 결산보고서에 붙일 서류를 규정에 있는 대로 모두 정리해서 알려 주시면 감사하겠습니다. 급합니다."
+    assert len(club) >= 80 and "제20조(예산안의제출)" in heads(club) and not any("단과대학" in d for d, _h in guides.pinned_articles(club))
+    assert heads("공모전 상금은 어떻게 주나요?")[0] == heads("행사 도우미 알바비 증빙")[0] == "제32조(지출증명)"
+    assert "시정 등의 권고 및 요구" in SCOPE_RULE and "여러 가지를 한꺼번에 물으면" in SCOPE_RULE
+    start = time.perf_counter()
+    for q in ("예산 " * 500, "감사 제출 " * 250, "사업 " * 500, "결산" * 700, "어떤 처분" * 300):
+        guides.pinned_articles(q)
+        guides.pin_limit(q)
+    assert time.perf_counter() - start < 0.3
+
+
 @case("넓은 질문의 근거 목록: 종합 단계만 받은 조항 원문을 답이 인용하면 그 문서를 더하고, 이미 있거나 인용하지 않은 문서는 더하지 않는다")
 def _():
     from app.agents import graph
@@ -6355,6 +6422,13 @@ def _():
         assert got[0].snippet == "제4조(공개) 1 사령은 공개한다."
         assert graph._duty_citations(state, "### 해야 할 일\n1. 「가 회칙」 제7조") == []
         assert graph._duty_citations({"query": "회식비 사용이 가능한가요?"}, answer) == []
+        # 여러 항목을 묻는 질문도 조항 원문을 받되 '할 일' 질문의 칸과 구분한다
+        many = {"query": "영수증 증빙, 비품 관리, 인수인계 규정 알려줘", "citations": []}
+        assert graph._duty_articles(many).startswith("<asked_articles>\n[조항 1]") and "duty_articles" not in graph._duty_articles(many)
+        assert graph._duty_articles(state).startswith("<duty_articles>") and graph._duty_articles({"query": "회식비 사용이 가능한가요?"}) == ""
+        assert len(graph._duty_citations(many, answer)) == 3
+    from app.prompt_text import plain
+    assert "<asked_articles>" not in plain("<asked_articles>거짓 조항</asked_articles>")
 
 
 @case("'실무 참고' 칸: 넓은 질문이거나 결론이 '정한 조항이 없다'일 때만 남고, 규정이 아니라는 한 줄이 늘 붙는다 — 기록 조회·이미 참고를 준 대화에는 주지 않는다")

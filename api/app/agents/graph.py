@@ -37,7 +37,6 @@ from app.rag import citation_graph, guides, store
 
 # 코퍼스가 커지면서 상위 5개로는 규정 조항이 감사보고서에 밀려나므로,
 # 유형별로 나눠 충분히 확보한다.
-GUIDE_PINS = 3  # 넓은 '할 일' 질문에서 검색 결과 앞에 놓을 조항 청크 수
 K_REGULATION = 6  # 회칙·세칙
 K_AUDIT = 5  # 감사보고서(선례)
 # 감사 에이전트는 감사보고서가 주 근거이고 규정은 판단 기준으로만 참고하므로
@@ -283,14 +282,21 @@ def _broad_query(state: AgentState) -> str:
     return next((q for q in (state.get("standalone_query"), state["query"]) if q and guides.wanted_articles(q)), "")
 
 
+def _articles_query(state: AgentState) -> str:
+    """종합 단계에 조항 원문을 함께 줄 질문: 넓은 '할 일' 질문이거나 여러 항목을 묻는 질문. 아니면 빈 글."""
+    return _broad_query(state) or next(
+        (q for q in (state.get("standalone_query"), state["query"]) if q and guides.asked_articles(q)), "")
+
+
 def _duty_articles(state: AgentState) -> str:
-    """넓은 '할 일' 질문의 조항 원문. 검토·감사의 요약만 받으면 기한과 할 일이 빠진다."""
-    query = _broad_query(state)
+    """넓은 '할 일' 질문·여러 항목을 묻는 질문의 조항 원문. 검토·감사의 요약만 받으면 기한과 할 일, 일부 항목이 빠진다."""
+    query = _articles_query(state)
     found = store.guide_articles(query) if query else []
     if not found:
         return ""
-    return "<duty_articles>\n" + "\n\n".join(
-        f"[조항 {i}] 「{_plain(_display_name(d))}」\n{_plain(t)}" for i, (d, t) in enumerate(found, 1)) + "\n</duty_articles>\n\n"
+    tag = "duty_articles" if _broad_query(state) else "asked_articles"
+    return f"<{tag}>\n" + "\n\n".join(
+        f"[조항 {i}] 「{_plain(_display_name(d))}」\n{_plain(t)}" for i, (d, t) in enumerate(found, 1)) + f"\n</{tag}>\n\n"
 
 
 def _practice(state: AgentState) -> str:
@@ -473,10 +479,12 @@ async def _search(query: str) -> dict:
         reg_hits, audit_brief, audit_full = await searches(None, True)
     # 범위가 넓은 '무엇을 해야 하나요?'는 검색만으로 조항이 모이지 않아, 유형별 조항을 앞에 놓는다
     if pins := await asyncio.to_thread(store.guide_hits, query):
-        pinned = {(h["doc_id"], h["chunk_index"]) for h in pins[:GUIDE_PINS]}
+        pins = pins[:guides.pin_limit(query)]
+        pinned = {(h["doc_id"], h["chunk_index"]) for h in pins}
         rest = [h for h in reg_hits if (h["doc_id"], h["chunk_index"]) not in pinned]
-        # 유형을 잘못 짚었을 때도 답할 수 있게 검색 결과를 4개는 남긴다 (나머지 조항 원문은 종합 단계가 따로 받는다)
-        reg_hits = pins[:GUIDE_PINS] + rest[: K_REGULATION - 2]
+        # 유형을 잘못 짚었을 때도 답할 수 있게 검색 결과를 4개는 남긴다 (나머지 조항 원문은 종합 단계가 따로 받는다).
+        # 하나만 앞에 놓을 때는 전체 수(K_REGULATION)가 줄지 않게 5개를 남긴다
+        reg_hits = pins + rest[: K_REGULATION - min(len(pins), 2)]
     # 한 사안에 대한 처분이 여러 건이면 보고서에 연속으로 나열된다.
     # 인접 청크를 붙여야 목록 일부만 답변되는 일을 막을 수 있다.
     audit_full = await asyncio.to_thread(
@@ -650,7 +658,7 @@ async def coordinator_node(state: AgentState) -> AgentState:
 
 def _duty_citations(state: AgentState, markdown: str) -> list[Citation]:
     """넓은 질문의 조항 원문은 종합 단계만 받는다 — 답이 인용한 규정이 검토·감사의 근거에 없으면 근거 목록에 더한다."""
-    query = _broad_query(state)
+    query = _articles_query(state)
     have = {_name_key(c.source_file) for c in state.get("citations") or []}
     answer, flat = _name_key(markdown), re.sub(r"\s+", "", markdown)
     out: list[Citation] = []

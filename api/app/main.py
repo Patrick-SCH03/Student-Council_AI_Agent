@@ -334,6 +334,11 @@ _FOLLOWUPS_FILLER_RE = re.compile(
     r"(?:(?:아래[ \t]?)?후속[ \t]?질문[^\n?]{0,12}"
     r"|[^\n?]{0,20}후속[ \t]?질문[^\n?]{0,25}(?:붙|제안|드립|드리|다음과 같|아래|참고|확인)[^\n?]{0,20})\n?\Z"
 )
+# 머리말도 없이 물음표로 끝나는 글머리 목록만 답 끝에 붙은 경우(2026-12-23). '영수증이 있나요?' 같은 점검 목록·되묻기는
+# 본문이므로, 더 물어보라고 권하는 말이 든 목록만 떼고 머리글(제목·굵은 줄·'…:'·안내 문장) 아래의 목록은 둔다
+_QUESTION_TAIL_RE = re.compile(r"(?<=\n)[ \t]{0,3}\n((?:[-*][ \t](?!\[)[^\n]{1,200}\?[ \t]{0,3}\n){2,3})\Z")
+_OFFER = re.compile(r"궁금하(?:신가요|세요|십니까)|(?:알려|설명해)\s?(?:주실|줄)\s?수\s?있")
+_LIST_LEAD = re.compile(r"^#|^\*\*.*\*\*$|[:：]\*{0,2}$|^(?![-*]\s|\d{1,2}[.)]).*(?:다음|아래|확인|점검|체크|알려\s?주시면)")
 _TAIL_ITEM = re.compile(r"[ \t]*(?:[-*]|\d{1,2}[.)])[ \t]*(.*)")
 
 
@@ -349,6 +354,12 @@ def _extract_followups(markdown: str) -> tuple[str, list[str]]:
         cleaned = cleaned[: tail.start()]
     elif filler := _FOLLOWUPS_FILLER_RE.search(cleaned):
         cleaned = cleaned[: filler.start()]
+    elif questions := _QUESTION_TAIL_RE.search(cleaned):
+        before = cleaned[: questions.start()].rstrip()
+        last = before.rsplit("\n", 1)[-1].strip()
+        if last and _OFFER.search(questions.group(1)) and not _LIST_LEAD.search(last):
+            followups = followups or [ln[1:].strip() for ln in questions.group(1).splitlines()]
+            cleaned = before
     return cleaned.rstrip(), [f for f in followups if f][:3]
 
 
