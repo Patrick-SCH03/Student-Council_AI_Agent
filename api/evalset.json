@@ -607,6 +607,31 @@
       "expect_sources": ["25-2 총학생회_특별감사"],
       "expect_keywords": ["해임건의|해임 건의", "21일", "12일", "정직"],
       "expect_risk": ["낮음"]
+    },
+    {
+      "id": "pay-speaker",
+      "query": "특강 연사에게 사례비를 현금으로 드려도 되나요?",
+      "expect_route": "regulation",
+      "expect_sources": ["재정·회계 세칙"],
+      "expect_keywords": ["수령증", "25만", "15만", "사전"],
+      "expect_risk": ["낮음", "보통"]
+    },
+    {
+      "id": "project-right-after-assembly",
+      "query": "총학생회인데 12일 총대의원회 총회에서 사업안을 인준받고 13일에 바로 행사를 시작해도 되나요?",
+      "expect_route": "regulation",
+      "expect_sources": ["총대의원회칙"],
+      "expect_keywords": ["3일 이내", "제39조", "낼 수 없|제출할 수 없|어렵"],
+      "expect_risk": ["보통", "높음"]
+    },
+    {
+      "id": "full-member-meaning",
+      "query": "학생총회 의결 정족수에 나오는 정회원은 누구를 말하나요?",
+      "expect_route": "regulation",
+      "expect_sources": ["중앙학생회칙"],
+      "expect_keywords": ["제21조", "5분의 1", "찾지 못|찾을 수 없|확인되지 않|확인하지 못|정하지 않|정의하지 않"],
+      "forbid_keywords": ["용어가 나오지 않", "용어와 구분이 나오지 않", "회칙에 나오지 않", "회칙에 없는"],
+      "expect_risk": ["낮음"]
     }
   ]
 }
