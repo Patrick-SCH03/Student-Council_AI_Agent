@@ -296,8 +296,18 @@ def health():
         "model": CLAUDE_MODEL,
         "embedding_model": EMBEDDING_MODEL,
         "indexed_chunks": store.chunk_count(),
+        # 최근 질문이 잇달아 실패하는 중인가 — 바깥의 상태 확인(.github/workflows/uptime.yml)이 본다
+        "degraded": _degraded(),
     }
 
+
+def _degraded() -> bool:
+    """기록을 못 읽어도 상태 확인 자체는 살아 있어야 한다(배포 헬스체크가 이 주소를 본다)."""
+    try:
+        return db.chat_trouble()
+    except Exception as e:  # noqa: BLE001
+        print(f"장애 신호 계산 실패: {type(e).__name__}", flush=True)
+        return True
 
 
 @app.get("/api/events")

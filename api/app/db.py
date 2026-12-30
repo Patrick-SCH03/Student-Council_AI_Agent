@@ -8,7 +8,7 @@ import re
 import sqlite3
 import threading
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.config import SQLITE_PATH
 from app.privacy import find_private_name, mask_obj, mask_text
@@ -1093,6 +1093,26 @@ def menu_usage(days: int = 30, daily_days: int = 14) -> dict:
         out.append({**m, "opened": len(m["opened"] | m["users"]), "users": len(m["users"]), "cost_usd": round(m["cost_usd"], 4),
                     "features": [{"route": k, **f, "users": len(f["users"])} for k, f in features]})
     return {"menus": out, "daily": [{"date": d, "by": dict(c)} for d, c in sorted(daily.items())]}
+
+
+TROUBLE_LAST, TROUBLE_MIN, TROUBLE_HOURS = 5, 3, 6
+
+
+def chat_trouble() -> bool:
+    """규정 질문이 지금 막혔는가: 최근 6시간의 마지막 5건 가운데 3건 이상이 실패했거나 벡터 검색 없이 답했다.
+
+    서버는 켜져 있는데 모델·임베딩 키가 막힌 장애는 상태 확인(200)만으로 안 보인다.
+    건수·내용 없이 참/거짓만 공개한다(/api/health). 캐시 응답과 사용자가 멈춘 질문은 성공도 실패도 아니라 뺀다.
+    """
+    since = (datetime.now(timezone.utc) - timedelta(hours=TROUBLE_HOURS)).isoformat()
+    with _connect() as conn:
+        bad = conn.execute(
+            f"SELECT COALESCE(SUM(bad), 0) FROM (SELECT ({_FAILED} OR COALESCE(fallback, '') LIKE '%retrieve%') AS bad "
+            f"FROM metrics WHERE {_NOT_REVIEW} AND status NOT IN ('cached', 'cancelled') AND ts >= ? "
+            "ORDER BY id DESC LIMIT ?)",
+            (since, TROUBLE_LAST),
+        ).fetchone()[0]
+    return bad >= TROUBLE_MIN
 
 
 VISITOR_ROWS = 30

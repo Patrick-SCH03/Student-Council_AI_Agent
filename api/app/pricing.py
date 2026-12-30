@@ -1,6 +1,6 @@
 """모델별 토큰 단가와 요청 비용 계산 (USD).
 
-단가는 Claude 공식 가격표의 표준 정가다 (2026-10-14 확인):
+단가는 Claude 공식 가격표의 표준 정가다 (2026-12-31 확인):
 https://platform.claude.com/docs/en/about-claude/pricing
 
 호출마다 모델과 캐시 적중 토큰을 따로 받아 계산한다. 가격이 바뀌면 이 표에 시작일과 함께
@@ -18,7 +18,9 @@ PRICES: dict[str, list[tuple[date, float, float, float]]] = {
     # Haiku 5.5는 프롬프트 100K 토큰 이하 단가 (이 서비스 프롬프트는 ~25K 이하)
     "claude-haiku-5-5": [(date(2000, 1, 1), 0.10, 0.50, 0.01)],
     "claude-sonnet-5-5": [(date(2000, 1, 1), 2.00, 10.00, 0.10)],
+    "claude-sonnet-5-6": [(date(2000, 1, 1), 2.00, 10.00, 0.10)],
     "claude-opus-5-5": [(date(2000, 1, 1), 4.00, 20.00, 0.20)],
+    "claude-opus-5-6": [(date(2000, 1, 1), 4.00, 20.00, 0.20)],
 }
 # 표에 없는 모델은 아는 모델 중 가장 비싼 단가로 매긴다 — 비용 한도 판단에서 과소 추정이 더 위험하다
 _UNKNOWN = "claude-opus-5-5"

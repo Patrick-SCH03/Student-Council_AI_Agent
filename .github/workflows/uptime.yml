@@ -1,0 +1,41 @@
+name: Uptime
+
+# 배포된 서비스가 살아 있는지 한 시간마다 밖에서 본다. 실패하면 GitHub가 저장소 소유자에게 메일을 보낸다.
+# 서버는 켜져 있는데 모델·검색 키가 막힌 장애는 /api/health의 degraded로 잡는다.
+# 주소는 저장소 변수 HEALTH_URL·SITE_URL에 둔다. 비어 있으면 아무것도 하지 않는다.
+# 이 검사의 실패는 main의 최신 커밋에 붙는다 — 장애를 고친 배포가 건너뛰어졌다면 이 때문인지 보고 다시 배포한다.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    name: 서비스 상태 확인
+    if: vars.HEALTH_URL != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      HEALTH_URL: ${{ vars.HEALTH_URL }}
+      SITE_URL: ${{ vars.SITE_URL }}
+    steps:
+      # 배포로 컨테이너가 바뀌는 순간을 장애로 보지 않게 1분 간격으로 네 번까지 본다
+      - name: Backend health
+        run: |
+          for i in 1 2 3 4; do
+            if body=$(curl -fsS --max-time 20 "$HEALTH_URL"); then
+              echo "$body" | jq '{version, status, mock_mode, degraded, indexed_chunks}' || true
+              if echo "$body" | jq -e '.status == "ok" and .mock_mode == false and .degraded != true and .indexed_chunks > 0' >/dev/null; then
+                exit 0
+              fi
+            fi
+            [ "$i" = 4 ] || sleep 60
+          done
+          echo "::error::백엔드가 응답하지 않거나, 목업 모드이거나, 최근 질문이 잇달아 실패하고 있습니다"
+          exit 1
+
+      - name: Frontend
+        if: always() && env.SITE_URL != ''
+        run: curl -fsS --max-time 20 --retry 3 --retry-delay 20 --retry-all-errors -o /dev/null "$SITE_URL"

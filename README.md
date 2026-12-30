@@ -39,7 +39,27 @@ flowchart LR
   IDX[(규정 · 감사<br/>보고서 색인)] --> RAG & TOOL
 ```
 
-FastAPI + LangGraph(Railway) · Next.js(Vercel). `main`에 올리면 CI를 통과한 뒤 양쪽이 자동 배포됩니다.
+### 인프라
+
+```mermaid
+flowchart LR
+  U([브라우저]) -->|정적 화면| V[Vercel<br/>Next.js]
+  U -->|질문 · 파일<br/>SSE 스트리밍| R
+  subgraph R[Railway 컨테이너]
+    API[FastAPI<br/>LangGraph] --> W[파일 읽기<br/>격리 프로세스]
+    API --> D[(볼륨<br/>SQLite · Chroma)]
+  end
+  API -->|질문 · 근거 조항| C[Claude API]
+  API --> G[Gemini 임베딩]
+  C --> L[법제처 법령 MCP]
+  API -->|인용 조문 대조| L
+  GH[GitHub Actions] -->|테스트 · 이미지<br/>기동 확인 뒤 배포| R
+  GH -.->|매일 취약점 점검| GH
+```
+
+- **화면은 정적 파일**이고 브라우저가 API를 직접 부릅니다. 답변 스트리밍이 중간 서버의 시간 제한에 걸리지 않습니다.
+- `main`에 올리면 테스트와 **배포할 컨테이너를 실제로 켜 보는 검사**를 통과한 뒤 양쪽이 자동 배포되고, 상태 확인에 실패하면 이전 버전이 남습니다.
+- 검색 임베딩이 막히면 **키워드 검색으로 이어서 답하고**, 최근 질문이 잇달아 실패하면 상태 확인 주소(`/api/health`)에 표시합니다.
 
 ## ✨ 기능
 
@@ -75,7 +95,7 @@ FastAPI + LangGraph(Railway) · Next.js(Vercel). `main`에 올리면 CI를 통�
 | **평⁠가⁠셋** | 실제 질문 기반 67건 — 키워드 · 근거 문서 · 위험도 · 문체 검사, 67/67 |
 | **검⁠색** | 68건 적중 68/68 (실제 색인, 모델 호출 없이) |
 | **대⁠화** | 꼬리 질문 대화 44턴 44/44 |
-| **테⁠스⁠트** | 서버 회귀 186건 · 웹 단위 75건, API 키 없이 CI에서 실행 |
+| **테⁠스⁠트** | 서버 회귀 187건 · 웹 단위 75건, API 키 없이 CI에서 실행 |
 
 ## 📄 주의
 

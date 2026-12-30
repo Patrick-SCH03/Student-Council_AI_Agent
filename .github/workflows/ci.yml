@@ -44,6 +44,38 @@ jobs:
       - name: Regression tests (mock mode)
         run: python tests/check_all.py
 
+  image:
+    name: Container (build + boot)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # 배포되는 그 이미지를 만들어 켜 본다 — 베이스 이미지·잠금 파일·진입점이 어긋나면 배포 전에 드러난다
+      - name: Build image
+        run: docker build -t api api
+
+      # 키가 없어 목업 모드로 뜬다. 볼륨은 Railway처럼 root 소유로 붙인다
+      - name: Boot and check
+        run: |
+          docker volume create data
+          docker run -d --name api -p 8000:8000 -v data:/data api
+          for i in $(seq 1 60); do
+            curl -fsS http://localhost:8000/api/health >/dev/null 2>&1 && break
+            sleep 1
+          done
+          curl -fsS http://localhost:8000/api/health | jq -e '.status == "ok" and .mock_mode == true'
+          # 서버는 root가 아닌 app 사용자로 돌아야 한다
+          test "$(docker exec api stat -c %U /proc/1)" = app
+          # 올린 파일을 읽는 자식 프로세스가 이 컨테이너에서 실제로 뜨는지 (운영은 기동 때 스스로 점검해 로그로 남긴다)
+          docker exec -u app api python -c 'from app.review import isolate; print(isolate.self_check())' | tee check.txt
+          grep -q '점검 정상' check.txt
+
+      - name: Container logs
+        if: failure()
+        run: docker logs api
+
   web:
     name: Frontend (lint + test + build)
     runs-on: ubuntu-24.04

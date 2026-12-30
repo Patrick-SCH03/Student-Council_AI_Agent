@@ -93,6 +93,43 @@ def _():
     assert body["mock_mode"] is True, "테스트는 키를 비워 목업으로 돌아야 한다"
 
 
+@case("/api/health의 degraded: 최근 질문이 잇달아 실패·키워드 검색뿐이면 켜지고, 옛 실패·취소·업무 도구 기록으로는 켜지지 않는다")
+def _():
+    from datetime import datetime, timedelta, timezone
+
+    def put(status="ok", fallback=None, route="regulation", hours=0.0):
+        ts = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+        with db._connect() as conn:
+            conn.execute("INSERT INTO metrics (ts, route, status, fallback, query_preview) VALUES (?, ?, ?, ?, '장애 신호 시험')",
+                         (ts, route, status, fallback))
+
+    def flag():
+        return client.get("/api/health").json()["degraded"]
+
+    try:
+        for _i in range(5):
+            put()
+        assert flag() is False
+        for args in (("error", None, "regulation", 7), ("cancelled",), ("cached",), ("error", None, "review-extract"), ("ok", "router")):
+            for _i in range(3):
+                put(*args)
+            assert flag() is False, args
+        put("error", None, None)  # 분류 전에 실패한 질문은 route가 비어 있다
+        put("ok", "router,retrieve")
+        assert flag() is False, "두 건으로는 켜지 않는다"
+        put("error")
+        assert flag() is True
+        for _i in range(3):
+            put()
+        assert flag() is False, "다시 답하기 시작하면 꺼진다"
+        with patch.object(db, "chat_trouble", side_effect=RuntimeError("잠김")):
+            r = client.get("/api/health")
+            assert r.status_code == 200 and r.json()["degraded"] is True
+    finally:
+        with db._connect() as conn:
+            conn.execute("DELETE FROM metrics WHERE query_preview = '장애 신호 시험'")
+
+
 @case("실명이 든 질문은 LLM 없이 입구에서 거절 (띄어쓰기 변형 포함)")
 def _():
     for q in ("홍길동 학생회장이 받은 처분 알려줘", "홍 길동 처분 내역"):
