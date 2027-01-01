@@ -1,7 +1,7 @@
 # 베이스 이미지는 digest로 고정한다 — 태그(3.12-slim)는 수시로 다른 이미지를 가리켜, 같은 커밋을 다시 빌드해도
 # 검증하지 않은 OS 계층이 들어온다. 올릴 때는 Docker Hub의 3.12-slim digest로 바꾸고 배포본을 확인한다.
 # (2026-12-23 갱신분, Python 3.12.16)
-FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 WORKDIR /app
 
